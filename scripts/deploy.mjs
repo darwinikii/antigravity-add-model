@@ -41,6 +41,7 @@ export const REQUIRED_BUILD_FILES = [
   'schemaValidator.js',
   'proxy/registry.js',
   'proxy/shared.js',
+  'proxy/apiKeyPool.js',
   'proxy/customRequest.js',
   'proxy/reasoningReplay.js',
   'proxy/artifactMetadata.js',

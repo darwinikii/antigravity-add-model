@@ -169,7 +169,9 @@ export function protectStoredSecret(value: string): string {
 
 interface ModelWithKey {
   apiKey?: string;
+  apiKeys?: string[];
   encrypted?: boolean;
+  encryptedApiKeys?: boolean;
   provider?: string;
   [key: string]: unknown;
 }
@@ -187,6 +189,14 @@ export function encryptModels(models: ModelWithKey[] | null): ModelWithKey[] {
         encrypted: true,
       };
     }
+    if (Array.isArray(model.apiKeys) && !model.encryptedApiKeys) {
+      const encryptedKeys = model.apiKeys.map((k) => (k && k !== 'none' ? encryptString(k) : k));
+      return {
+        ...model,
+        apiKeys: encryptedKeys,
+        encryptedApiKeys: true,
+      };
+    }
     return model;
   });
 }
@@ -202,6 +212,14 @@ export function decryptModels(models: ModelWithKey[] | null): ModelWithKey[] {
         ...model,
         apiKey: decryptString(model.apiKey as string),
         encrypted: false,
+      };
+    }
+    if (model.encryptedApiKeys && Array.isArray(model.apiKeys)) {
+      const decryptedKeys = model.apiKeys.map((k) => decryptString(k));
+      return {
+        ...model,
+        apiKeys: decryptedKeys,
+        encryptedApiKeys: false,
       };
     }
     return model;

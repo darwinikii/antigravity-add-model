@@ -157,6 +157,9 @@ function decodeSecret(value, codec) {
 function redactModel(model) {
     const result = { ...model };
     result.apiKey = model.apiKey && model.apiKey !== 'none' ? '********' : '';
+    if (Array.isArray(model.apiKeys)) {
+        result.apiKeys = model.apiKeys.map((k) => (k && k !== 'none' ? '********' : ''));
+    }
     if (model.customHeaders && typeof model.customHeaders === 'object') {
         result.customHeaders = Object.fromEntries(Object.keys(model.customHeaders).map((key) => [key, '********']));
     }
@@ -209,7 +212,9 @@ class ModelStore {
         if (existing &&
             (model.provider !== existing.provider || new URL(model.apiUrl).origin !== new URL(existing.apiUrl).origin)) {
             if ((existing.apiKey && existing.apiKey !== 'none' && (!model.apiKey || isMaskedSecret(model.apiKey))) ||
-                Object.values(model.customHeaders || {}).some(isMaskedSecret)) {
+                Object.values(model.customHeaders || {}).some(isMaskedSecret) ||
+                (Array.isArray(existing.apiKeys) && existing.apiKeys.length > 0 &&
+                    (!Array.isArray(model.apiKeys) || model.apiKeys.every(isMaskedSecret)))) {
                 throw new Error('Enter fresh credentials when changing the provider or server address');
             }
         }
@@ -241,6 +246,32 @@ class ModelStore {
                 return [key, this.codec.encryptString(String(value))];
             }));
             model.encryptedHeaders = true;
+        }
+        if (Array.isArray(model.apiKeys)) {
+            const existingKeys = Array.isArray(existing?.apiKeys) ? existing.apiKeys : [];
+            const normalized = model.apiKeys
+                .map((k) => (typeof k === 'string' ? k.trim() : ''))
+                .filter((k) => k.length > 0);
+            model.apiKeys = normalized.map((k, idx) => {
+                if (isMaskedSecret(k)) {
+                    if (!existingKeys[idx])
+                        throw new Error(`Enter a value for apiKeys[${idx}]`);
+                    return existing?.encryptedApiKeys ? existingKeys[idx] : this.codec.encryptString(decodeSecret(existingKeys[idx], this.codec));
+                }
+                if (/^(enc:|local-gcm:)/.test(k))
+                    throw new Error('Machine-encrypted keys cannot be imported. Enter a fresh key.');
+                const plain = decodeSecret(k, this.codec);
+                return plain ? this.codec.encryptString(plain) : '';
+            });
+            model.encryptedApiKeys = true;
+        }
+        else if (model.apiKeys === undefined && Array.isArray(existing?.apiKeys) && existing.apiKeys.length > 0) {
+            model.apiKeys = existing.apiKeys;
+            model.encryptedApiKeys = existing.encryptedApiKeys || false;
+            if (!model.encryptedApiKeys) {
+                model.apiKeys = model.apiKeys.map((k) => (k && k !== 'none' ? this.codec.encryptString(decodeSecret(k, this.codec)) : k));
+                model.encryptedApiKeys = true;
+            }
         }
         if (Array.isArray(model.googleAccounts)) {
             const previous = Array.isArray(existing?.googleAccounts) ? existing.googleAccounts : [];
@@ -340,7 +371,9 @@ class ModelStore {
             models: this.read().map((entry) => {
                 const model = { ...entry };
                 delete model.apiKey;
+                delete model.apiKeys;
                 delete model.encrypted;
+                delete model.encryptedApiKeys;
                 // Headers may contain arbitrary credentials; require re-entry after export.
                 delete model.customHeaders;
                 delete model.extraHeaders;

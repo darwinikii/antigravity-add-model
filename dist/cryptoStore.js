@@ -224,6 +224,14 @@ function encryptModels(models) {
                 encrypted: true,
             };
         }
+        if (Array.isArray(model.apiKeys) && !model.encryptedApiKeys) {
+            const encryptedKeys = model.apiKeys.map((k) => (k && k !== 'none' ? encryptString(k) : k));
+            return {
+                ...model,
+                apiKeys: encryptedKeys,
+                encryptedApiKeys: true,
+            };
+        }
         return model;
     });
 }
@@ -239,6 +247,14 @@ function decryptModels(models) {
                 ...model,
                 apiKey: decryptString(model.apiKey),
                 encrypted: false,
+            };
+        }
+        if (model.encryptedApiKeys && Array.isArray(model.apiKeys)) {
+            const decryptedKeys = model.apiKeys.map((k) => decryptString(k));
+            return {
+                ...model,
+                apiKeys: decryptedKeys,
+                encryptedApiKeys: false,
             };
         }
         return model;

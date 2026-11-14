@@ -281,6 +281,14 @@ export function applyRequestOptions(
     }
   } else {
     result.stream = stream;
+    if (
+      format === 'openai' &&
+      stream &&
+      result.stream_options === undefined &&
+      (model.provider === 'openrouter' || /openrouter\.ai/i.test(model.apiUrl || ''))
+    ) {
+      result.stream_options = { include_usage: true };
+    }
     if (model.maxOutputTokens !== undefined) {
       if (format === 'openai' && result.max_completion_tokens !== undefined)
         result.max_completion_tokens = model.maxOutputTokens;

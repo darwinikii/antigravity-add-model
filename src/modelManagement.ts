@@ -18,6 +18,12 @@ import { runGenerationProbe } from './generationProbe';
 import { validateCustomModel } from './schemaValidator';
 import type { CustomModel } from './proxy';
 import {
+  getApiKeyId,
+  getApiKeyPoolSnapshot,
+  resolveModelApiKeys,
+  updateApiKeyQuota,
+} from './proxy/apiKeyPool';
+import {
   GoogleAccount,
   GooglePoolOptions,
   refreshGoogleAccount,
@@ -33,6 +39,7 @@ export interface ProbeParams {
   provider: string;
   apiUrl: string;
   apiKey?: string;
+  apiKeys?: string[];
   apiFormat?: 'openai' | 'responses' | 'anthropic' | 'google';
   externalModelName?: string;
   allowUnauthorized?: boolean;
@@ -466,6 +473,32 @@ export function createModelManager(
     if (isMaskedSecret(model.apiKey) || model.apiKey === undefined) model.apiKey = stored?.apiKey;
     if (isMaskedSecret(model.apiKey)) throw new Error('Enter an API key or select a saved model');
     model.apiKey = decodeSecret(model.apiKey, codec);
+    const rawApiKeys = Array.isArray(model.apiKeys)
+      ? model.apiKeys
+      : Array.isArray(stored?.apiKeys)
+        ? stored.apiKeys
+        : undefined;
+    if (rawApiKeys) {
+      const storedKeys = Array.isArray(stored?.apiKeys) ? stored.apiKeys : [];
+      model.apiKeys = rawApiKeys
+        .map((key, i) => {
+          if (isMaskedSecret(key)) {
+            const storedKey = storedKeys[i];
+            if (!storedKey) return '';
+            return stored?.encryptedApiKeys ? decodeSecret(storedKey, codec) : storedKey;
+          }
+          return decodeSecret(key, codec);
+        })
+        .filter((k) => Boolean(k) && !isMaskedSecret(k));
+      (model as unknown as Record<string, unknown>).encryptedApiKeys = false;
+    }
+    // If no single apiKey is available, try to resolve one from apiKeys array
+    if ((!model.apiKey || model.apiKey === 'none') && Array.isArray(model.apiKeys) && model.apiKeys.length > 0) {
+      const firstValid = model.apiKeys.find((k) => k && k !== 'none');
+      if (firstValid) {
+        model.apiKey = firstValid;
+      }
+    }
     const savedHeaders = (stored?.customHeaders || {}) as Record<string, string>;
     model.customHeaders = Object.fromEntries(
       Object.entries(model.customHeaders || {}).map(([key, value]) => {
@@ -605,11 +638,192 @@ export function createModelManager(
     if (response.status !== 200) throw new Error(statusError(response.status));
     return { connection, models: parseModels(response.data) };
   }
+  async function getKeyPoolUsage(input?: { refresh?: boolean }) {
+    const safeDecode = (value?: string): string => {
+      if (!value) return '';
+      try {
+        return decodeSecret(value, codec);
+      } catch {
+        return '';
+      }
+    };
+
+    const models = store.read().filter((model) => model.provider !== 'google-cloudcode');
+    const modelEntries = models.map((model) => ({
+      model,
+      keys: resolveModelApiKeys({
+        apiKey: safeDecode(model.apiKey),
+        apiKeys: Array.isArray(model.apiKeys) ? model.apiKeys.map((k) => safeDecode(k)) : undefined,
+      }),
+    }));
+
+    if (input?.refresh) {
+      const refreshTasks: Array<() => Promise<void>> = [];
+      for (const { model, keys } of modelEntries) {
+        const isOpenRouter =
+          model.provider === 'openrouter' ||
+          (typeof model.apiUrl === 'string' && model.apiUrl.toLowerCase().includes('openrouter.ai'));
+        if (!isOpenRouter || keys.length === 0) continue;
+
+        let keyUrl = 'https://openrouter.ai/api/v1/key';
+        if (model.apiUrl) {
+          try {
+            keyUrl = new URL('/api/v1/key', model.apiUrl).toString();
+          } catch {
+            keyUrl = 'https://openrouter.ai/api/v1/key';
+          }
+        }
+
+        for (const key of keys) {
+          refreshTasks.push(async () => {
+            const response = await fetch(keyUrl, {
+              method: 'GET',
+              headers: {
+                Authorization: `Bearer ${key}`,
+                Accept: 'application/json',
+              },
+              signal: AbortSignal.timeout(4000),
+            });
+            if (!response.ok) return;
+            const json = (await response.json()) as {
+              data?: { limit_remaining?: unknown; limit?: unknown; usage?: unknown };
+            };
+            const limitRemaining =
+              typeof json?.data?.limit_remaining === 'number' && Number.isFinite(json.data.limit_remaining)
+                ? json.data.limit_remaining
+                : undefined;
+            const limitTotal =
+              typeof json?.data?.limit === 'number' && Number.isFinite(json.data.limit) ? json.data.limit : undefined;
+            const usageUsd =
+              typeof json?.data?.usage === 'number' && Number.isFinite(json.data.usage) ? json.data.usage : undefined;
+            if (limitRemaining !== undefined || limitTotal !== undefined || usageUsd !== undefined) {
+              updateApiKeyQuota(model.name, key, {
+                limitRemaining,
+                limitTotal,
+                usageUsd,
+                limitUnit: 'usd',
+              });
+            }
+          });
+        }
+      }
+
+      for (let i = 0; i < refreshTasks.length; i += 5) {
+        await Promise.allSettled(refreshTasks.slice(i, i + 5).map((task) => task()));
+      }
+    }
+
+    const now = dependencies.now();
+    type KeyUsageItem = {
+      keyId: string;
+      label: string;
+      modelName: string;
+      totalRequests: number;
+      totalTokens: number;
+      activeRequests: number;
+      consecutiveFailures: number;
+      inCooldown: boolean;
+      cooldownRemainingMs: number;
+      limitRemaining?: number;
+      limitTotal?: number;
+      limitUnit?: 'usd' | 'requests' | 'tokens';
+      usageUsd?: number;
+    };
+
+    const groups = new Map<string, { modelNames: Set<string>; keys: KeyUsageItem[] }>();
+    for (const { model, keys } of modelEntries) {
+      if (keys.length === 0) continue;
+      const provider = model.provider || 'custom';
+      let group = groups.get(provider);
+      if (!group) {
+        group = { modelNames: new Set<string>(), keys: [] };
+        groups.set(provider, group);
+      }
+      group.modelNames.add(model.name);
+      const snapshotByKeyId = new Map(getApiKeyPoolSnapshot(model.name).map((s) => [s.keyId, s]));
+
+      for (const key of keys) {
+        const keyId = getApiKeyId(key);
+        const stat = snapshotByKeyId.get(keyId);
+        const inCooldown = stat ? stat.cooldownUntil > now : false;
+        const cooldownRemainingMs = stat && stat.cooldownUntil > now ? stat.cooldownUntil - now : 0;
+        group.keys.push({
+          keyId,
+          label: `Key #${group.keys.length + 1}`,
+          modelName: model.name,
+          totalRequests: stat?.totalRequests ?? 0,
+          totalTokens: stat?.totalTokens ?? 0,
+          activeRequests: stat?.activeRequests ?? 0,
+          consecutiveFailures: stat?.consecutiveFailures ?? 0,
+          inCooldown,
+          cooldownRemainingMs,
+          ...(stat?.limitRemaining !== undefined ? { limitRemaining: stat.limitRemaining } : {}),
+          ...(stat?.limitTotal !== undefined ? { limitTotal: stat.limitTotal } : {}),
+          ...(stat?.limitUnit !== undefined ? { limitUnit: stat.limitUnit } : {}),
+          ...(stat?.usageUsd !== undefined ? { usageUsd: stat.usageUsd } : {}),
+        });
+      }
+    }
+
+    const providers = Array.from(groups.entries()).map(([provider, group]) => {
+      let readyCount = 0;
+      let cooldownCount = 0;
+      let totalRequests = 0;
+      let totalTokens = 0;
+      let remainingSum = 0;
+      let hasRemaining = false;
+      let limitSum = 0;
+      let hasLimit = false;
+      let usageUsdSum = 0;
+      let hasUsageUsd = false;
+      let limitUnit: 'usd' | 'requests' | 'tokens' | undefined;
+
+      for (const k of group.keys) {
+        if (k.inCooldown) cooldownCount += 1;
+        else readyCount += 1;
+        totalRequests += k.totalRequests;
+        totalTokens += k.totalTokens;
+        if (k.limitRemaining !== undefined) {
+          remainingSum += k.limitRemaining;
+          hasRemaining = true;
+        }
+        if (k.limitTotal !== undefined) {
+          limitSum += k.limitTotal;
+          hasLimit = true;
+        }
+        if (typeof k.usageUsd === 'number' && Number.isFinite(k.usageUsd)) {
+          usageUsdSum += k.usageUsd;
+          hasUsageUsd = true;
+        }
+        if (!limitUnit && k.limitUnit) {
+          limitUnit = k.limitUnit;
+        }
+      }
+
+      return {
+        provider,
+        modelNames: Array.from(group.modelNames),
+        keyCount: group.keys.length,
+        readyCount,
+        cooldownCount,
+        totalRequests,
+        totalTokens,
+        totalRemaining: hasRemaining ? remainingSum : undefined,
+        totalLimit: hasLimit ? limitSum : undefined,
+        totalUsageUsd: hasUsageUsd ? usageUsdSum : undefined,
+        limitUnit,
+        keys: group.keys,
+      };
+    });
+
+    return { success: true, providers };
+  }
   return {
     store,
     saveModel,
     presets: () => PROVIDERS,
     discoverModels,
+    getKeyPoolUsage,
     createEffortVariants(name: string) {
       const source = store.list().find((model) => model.name === name);
       if (!source) throw new Error('Original model no longer exists');

@@ -145,7 +145,7 @@ export function validateCustomModel(model: unknown): ValidationResult {
     return { valid: false, error: 'apiFormat must be openai, responses, anthropic or google' };
   }
   if (m.provider === 'google-cloudcode' && m.apiFormat !== undefined && m.apiFormat !== 'google') return { valid: false, error: 'Google Cloud Code requires the google API format' };
-  for (const field of ['enabled', 'rawUrl', 'gateway', 'supportsVision', 'supportsThinking', 'encryptedHeaders', 'encryptedGoogleAccounts']) {
+  for (const field of ['enabled', 'rawUrl', 'gateway', 'supportsVision', 'supportsThinking', 'encryptedHeaders', 'encryptedGoogleAccounts', 'encryptedApiKeys']) {
     if (m[field] !== undefined && typeof m[field] !== 'boolean') return { valid: false, error: `${field} must be a boolean` };
   }
   if (m.effortGroup !== undefined) {
@@ -263,6 +263,16 @@ export function validateCustomModel(model: unknown): ValidationResult {
     for (const field of ['maxConcurrency', 'cooldownMs']) {
       const maximum = field === 'maxConcurrency' ? 100 : 3_600_000;
       if (options[field] !== undefined && (!Number.isSafeInteger(options[field]) || Number(options[field]) < 1 || Number(options[field]) > maximum)) return { valid: false, error: `googlePool.${field} must be a positive integer up to ${maximum}` };
+    }
+  }
+  if (m.apiKeys !== undefined) {
+    if (!Array.isArray(m.apiKeys) || m.apiKeys.length > 100 || m.apiKeys.some((k) => typeof k !== 'string')) {
+      return { valid: false, error: 'apiKeys must be an array of at most 100 strings' };
+    }
+  }
+  if (m.apiKeyRouting !== undefined) {
+    if (!['usage-based', 'round-robin', 'fill-first'].includes(m.apiKeyRouting as string)) {
+      return { valid: false, error: 'apiKeyRouting must be usage-based, round-robin or fill-first' };
     }
   }
 

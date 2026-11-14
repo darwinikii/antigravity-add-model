@@ -1714,6 +1714,18 @@ describe('provider and configuration contracts', () => {
     expect(validateCustomModel({ ...base, supportsThinking: 'false' }).valid).toBe(false);
   });
 
+  it('adds stream_options.include_usage only for OpenRouter OpenAI-format streaming requests', () => {
+    const openRouterModel = model('https://openrouter.ai/api/v1/chat/completions', { provider: 'openrouter' });
+    const openAiModel = model('https://api.openai.com/v1/chat/completions', { provider: 'openai' });
+
+    expect(applyRequestOptions({}, openRouterModel, 'openai', true)).toMatchObject({
+      stream: true,
+      stream_options: { include_usage: true },
+    });
+    expect(applyRequestOptions({}, openRouterModel, 'openai', false)).not.toHaveProperty('stream_options');
+    expect(applyRequestOptions({}, openAiModel, 'openai', true)).not.toHaveProperty('stream_options');
+  });
+
   it('trims complete turns including tool call/result pairs and preserves system and tool schemas', () => {
     const request = {
       systemInstruction: { parts: [{ text: 'keep' }] },

@@ -22,6 +22,11 @@ export declare function beginDiagnosticRequest(input: {
 }): {
     /** Usage belongs to the final attempted provider/model, not a sum of retry billing. */
     resetUsage(): void;
+    getUsage(): {
+        inputTokens?: number;
+        outputTokens?: number;
+        cachedTokens?: number;
+    };
     observe(value: unknown, format: ApiFormat): void;
     finish(result: {
         outcome: DiagnosticOutcome;
@@ -49,6 +54,7 @@ export declare function getDiagnostics(): {
         cachedTokens: number;
     };
     recentModels: string[];
+    keyPool: import("./proxy/apiKeyPool").ApiKeyPoolSnapshot[];
     requests: {
         id: string;
         timestamp: number;

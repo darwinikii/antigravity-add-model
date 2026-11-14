@@ -125,6 +125,7 @@ function createModelActions(manager) {
         'storage:google-remove-account': manager.googleRemoveAccount,
         'storage:get-diagnostics': diagnostics_1.getDiagnostics,
         'storage:clear-diagnostics': diagnostics_1.clearDiagnostics,
+        'storage:get-key-pool-usage': manager.getKeyPoolUsage,
         'storage:get-chat-context-usage': (payload) => (0, chatContext_1.getContextInformation)(payload, path.dirname(manager.store.filename), manager.store.list()),
     };
 }

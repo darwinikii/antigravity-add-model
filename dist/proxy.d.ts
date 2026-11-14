@@ -10,6 +10,9 @@ export interface CustomModel {
     description: string;
     provider: string;
     apiKey: string;
+    apiKeys?: string[];
+    apiKeyRouting?: 'usage-based' | 'round-robin' | 'fill-first';
+    encryptedApiKeys?: boolean;
     apiUrl: string;
     externalModelName: string;
     allowUnauthorized?: boolean;

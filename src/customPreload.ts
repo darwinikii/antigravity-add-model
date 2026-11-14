@@ -7,6 +7,8 @@ interface CustomModelEntry {
   description?: string;
   provider: string;
   apiKey: string;
+  apiKeys?: string[];
+  apiKeyRouting?: 'usage-based' | 'round-robin' | 'fill-first';
   apiUrl: string;
   externalModelName: string;
   apiFormat?: string;
@@ -41,10 +43,54 @@ interface ActionResult {
 interface DiscoveryResult extends ActionResult {
   models?: ModelChoice[];
 }
+interface ApiKeyPoolEntry {
+  modelName: string;
+  keyId: string;
+  activeRequests: number;
+  totalRequests: number;
+  totalTokens: number;
+  consecutiveFailures: number;
+  inCooldown: boolean;
+  cooldownRemainingMs: number;
+  lastUsedAt: number;
+}
+interface KeyPoolUsageKey {
+  keyId: string;
+  label: string;
+  modelName: string;
+  totalRequests: number;
+  totalTokens: number;
+  activeRequests: number;
+  consecutiveFailures: number;
+  inCooldown: boolean;
+  cooldownRemainingMs: number;
+  limitRemaining?: number;
+  limitTotal?: number;
+  limitUnit?: 'usd' | 'requests' | 'tokens';
+  usageUsd?: number;
+}
+interface KeyPoolUsageProvider {
+  provider: string;
+  modelNames: string[];
+  keyCount: number;
+  readyCount: number;
+  cooldownCount: number;
+  totalRequests: number;
+  totalTokens: number;
+  totalRemaining?: number;
+  totalLimit?: number;
+  totalUsageUsd?: number;
+  limitUnit?: 'usd' | 'requests' | 'tokens';
+  keys: KeyPoolUsageKey[];
+}
+interface KeyPoolUsageResult extends ActionResult {
+  providers?: KeyPoolUsageProvider[];
+}
 interface DiagnosticsSnapshot extends ActionResult {
   active: number;
   summary: Record<string, number>;
   recentModels: string[];
+  keyPool?: ApiKeyPoolEntry[];
   requests: {
     model: string;
     provider: string;
@@ -110,6 +156,10 @@ window.addEventListener('DOMContentLoaded', () => {
   let renderVersion = 0;
   let searchTerm = '';
   let cancelModalOperation: (() => void) | undefined;
+  const expandedUsageProviders = new Set<string>();
+  let cachedKeyPoolUsage: KeyPoolUsageResult | undefined;
+  let autoRefreshedKeyPoolUsage = false;
+  let autoRefreshedChatUsage = false;
   const requireSuccess = (result: ActionResult): ActionResult => {
     if (!result?.success) throw new Error(result?.error || 'The operation could not be completed.');
     return result;
@@ -283,6 +333,19 @@ window.addEventListener('DOMContentLoaded', () => {
       .agy-fleet{margin:18px 0;border:1px solid #303036;border-radius:10px;padding:14px;min-width:0}.agy-fleet-table{width:100%;border-collapse:separate;border-spacing:0 12px;text-align:left;table-layout:fixed}.agy-fleet-table td{padding:0}.agy-fleet-card{background:#202024;border:1px solid #3f3f46;border-radius:10px;padding:16px;min-width:0}.agy-fleet-card-header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.agy-fleet-card-header .agy-actions{margin:0}.agy-fleet-label{font-size:14px;font-weight:600;overflow-wrap:anywhere}.agy-fleet-pools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px;margin-top:14px}.agy-fleet-pool{border:1px solid #303036;border-radius:8px;padding:12px;background:#18181b;min-width:0}.agy-fleet-pool .agy-actions{margin-bottom:0}.agy-fleet-account-state{margin-top:5px}.agy-pool-badge{display:inline-block;padding:2px 6px;border-radius:5px;background:#27272c;color:#a1a1aa;font-size:11px}.agy-pool-preferred,.agy-plan-pro{color:#86efac}.agy-pool-disabled{color:#fca5a5}.agy-fleet-quotas{display:grid;gap:10px;margin:12px 0}.agy-quota-group{display:grid;gap:8px}.agy-quota-group-title{font-size:11px;font-weight:600;color:#d4d4d8}.agy-quota-bucket{min-width:0}.agy-quota-heading{display:flex;justify-content:space-between;gap:8px;font-size:12px;flex-wrap:wrap}.agy-quota-bucket progress{display:block;width:100%;height:7px;margin:5px 0;accent-color:#86efac}.agy-quota-bucket[data-exhausted="true"] progress{accent-color:#f87171}.agy-quota-bucket[data-exhausted="true"] .agy-quota-value{color:#fca5a5}.agy-quota-reset{font-size:11px;color:#a1a1aa}.agy-fleet-fallback{display:flex;align-items:center;gap:8px;font-size:12px}.agy-fleet-fallback input{width:auto!important;accent-color:#86efac}.agy-fleet-details[hidden]{display:none}
       #agy-fleet-target-pool{font:inherit;color:#fafafa;background:#25252a;border:1px solid #414149;border-radius:6px;padding:6px;max-width:240px}#agy-fleet-target-pool option{background:#25252a;color:#fafafa}
       .agy-model-search-box{padding:6px 8px}.agy-model-search-input{box-sizing:border-box;width:100%;font:inherit;color:inherit;background:transparent;border:1px solid #52525b;border-radius:5px;padding:6px}.agy-model-no-results{padding:8px;color:#a1a1aa;font-size:12px}
+      .agy-usage-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px;margin-top:10px}
+      .agy-usage-card{background:#202024;border:1px solid #3f3f46;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px;min-width:0}
+      .agy-usage-header{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+      .agy-usage-title{font-size:13px;font-weight:600;color:#fafafa}
+      .agy-usage-badge-ready{color:#86efac}
+      .agy-usage-stats{font-size:12px;color:#a1a1aa;overflow-wrap:anywhere}
+      .agy-usage-progress{display:block;width:100%;height:7px;accent-color:#86efac}
+      .agy-usage-keys{display:grid;gap:6px;margin-top:4px;border-top:1px solid #303036;padding-top:8px}
+      .agy-usage-key-row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;background:#18181b;border:1px solid #303036;border-radius:6px;padding:6px 8px;font-size:11px;color:#d4d4d8}
+      .agy-chat-usage-box{margin:6px 0 0;padding:8px 12px 6px;border:none;border-top:1px solid rgba(255,255,255,0.08);border-radius:0;background:transparent;color:#e4e4e7;font-size:12px;display:grid;gap:8px}
+      .agy-chat-usage-row{display:grid;gap:2px;padding:0;border:none;border-radius:0;background:transparent}
+      .agy-chat-usage-head{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:12px;line-height:1.4}
+      .agy-chat-usage-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:#a1a1aa;line-height:1.3}
       @media(max-width:600px){.agy-grid{grid-template-columns:1fr}#agy-modal-card{padding:16px}.agy-row .agy-actions{width:100%}}
     `;
     document.head.append(style);
@@ -1209,6 +1272,139 @@ window.addEventListener('DOMContentLoaded', () => {
     restoreScroll();
   }
 
+  function formatRemainingUsage(
+    remaining?: number,
+    total?: number,
+    unit?: string,
+    usageUsd?: number,
+    totalRequests = 0,
+    totalTokens = 0,
+  ): string {
+    if (remaining !== undefined && total !== undefined && total > 0) {
+      const pct = Math.round(Math.max(0, Math.min(1, remaining / total)) * 100);
+      if (unit === 'usd') return `$${remaining.toFixed(2)} / $${total.toFixed(2)} remaining (${pct}%)`;
+      const suffix = unit ? ` ${unit}` : '';
+      return `${remaining.toLocaleString()} / ${total.toLocaleString()}${suffix} remaining (${pct}%)`;
+    }
+    if (remaining !== undefined) {
+      if (unit === 'usd') return `$${remaining.toFixed(2)} remaining`;
+      const suffix = unit ? ` ${unit}` : '';
+      return `${remaining.toLocaleString()}${suffix} remaining`;
+    }
+    if (usageUsd !== undefined) {
+      return usageUsd === 0 ? '$0.00 used' : `$${usageUsd.toFixed(4)} used`;
+    }
+    if (totalRequests > 0) {
+      return `${totalRequests} req · ${totalTokens.toLocaleString()} tok`;
+    }
+    return 'Remaining usage unknown';
+  }
+
+  async function refreshApiKeyPoolSection(_models: CustomModelEntry[], forceRefresh = false): Promise<void> {
+    const box = document.getElementById('agy-api-key-pool-section');
+    if (!box) return;
+    let res: KeyPoolUsageResult | undefined;
+    try {
+      res = (await ipcRenderer.invoke('storage:get-key-pool-usage', { refresh: forceRefresh })) as KeyPoolUsageResult;
+    } catch {
+      res = undefined;
+    }
+    if (!box.isConnected) return;
+    const providers = Array.isArray(res?.providers) ? res.providers : [];
+    if (!res?.success || providers.length === 0) {
+      box.hidden = true;
+      return;
+    }
+    cachedKeyPoolUsage = res;
+    if (
+      !forceRefresh &&
+      !autoRefreshedKeyPoolUsage &&
+      providers.every((p) => p.totalRemaining === undefined && p.totalUsageUsd === undefined)
+    ) {
+      autoRefreshedKeyPoolUsage = true;
+      void refreshApiKeyPoolSection(_models, true);
+    }
+    box.hidden = false;
+    const renderPool = () => {
+      if (!box.isConnected) return;
+      box.replaceChildren();
+      const header = element('div', 'agy-toolbar');
+      header.append(element('strong', '', 'API Key Pool & Usage'));
+      const refreshBtn = button('Refresh usage', () => refreshApiKeyPoolSection(modelList, true));
+      header.append(refreshBtn);
+      box.append(header);
+      const grid = element('div', 'agy-usage-grid');
+      for (const p of providers) {
+        const card = element('div', 'agy-usage-card');
+        const cardHeader = element('div', 'agy-usage-header');
+        cardHeader.append(element('span', 'agy-usage-title', p.provider));
+        const badgeText =
+          p.cooldownCount > 0
+            ? `${p.readyCount} ready · ${p.cooldownCount} cooldown`
+            : `${p.readyCount}/${p.keyCount} ready`;
+        const badge = element(
+          'span',
+          `agy-pool-badge${p.cooldownCount === 0 && p.readyCount > 0 ? ' agy-usage-badge-ready' : ''}`,
+          badgeText,
+        );
+        cardHeader.append(badge);
+        card.append(cardHeader);
+        card.append(
+          element(
+            'div',
+            'agy-usage-stats',
+            formatRemainingUsage(p.totalRemaining, p.totalLimit, p.limitUnit, p.totalUsageUsd, p.totalRequests, p.totalTokens),
+          ),
+        );
+        if (p.totalRemaining !== undefined && p.totalLimit !== undefined && p.totalLimit > 0) {
+          const progress = element('progress', 'agy-usage-progress');
+          progress.max = p.totalLimit;
+          progress.value = Math.max(0, Math.min(p.totalLimit, p.totalRemaining));
+          card.append(progress);
+        }
+        card.append(
+          element(
+            'div',
+            'agy-usage-stats',
+            `${p.totalRequests} req · ${p.totalTokens.toLocaleString()} tok · ${p.modelNames.join(', ')}`,
+          ),
+        );
+        const isExpanded = expandedUsageProviders.has(p.provider);
+        const toggleBtn = button(
+          isExpanded ? `Hide keys (${p.keys.length})` : `Expand keys (${p.keys.length})`,
+          () => {
+            if (expandedUsageProviders.has(p.provider)) expandedUsageProviders.delete(p.provider);
+            else expandedUsageProviders.add(p.provider);
+            renderPool();
+          },
+        );
+        card.append(toggleBtn);
+        if (isExpanded) {
+          const keysWrap = element('div', 'agy-usage-keys');
+          for (const k of p.keys) {
+            const row = element('div', 'agy-usage-key-row');
+            const stateText = k.inCooldown ? `cooldown ${Math.ceil(k.cooldownRemainingMs / 1000)}s` : 'ready';
+            row.append(
+              element('span', '', `${k.label} (#${k.keyId.slice(0, 6)})`),
+              element(
+                'span',
+                '',
+                formatRemainingUsage(k.limitRemaining, k.limitTotal, k.limitUnit, k.usageUsd, k.totalRequests, k.totalTokens),
+              ),
+              element('span', '', `${k.totalRequests} req · ${k.totalTokens.toLocaleString()} tok`),
+              element('span', k.inCooldown ? 'agy-pool-disabled' : 'agy-usage-badge-ready', stateText),
+            );
+            keysWrap.append(row);
+          }
+          card.append(keysWrap);
+        }
+        grid.append(card);
+      }
+      box.append(grid);
+    };
+    renderPool();
+  }
+
   async function renderCustomModelsList(): Promise<void> {
     const target = document.getElementById('agy-custom-models-content');
     if (!target) return;
@@ -1220,6 +1416,7 @@ window.addEventListener('DOMContentLoaded', () => {
       modelList = models;
       renderGoogleFleet();
       void refreshFleetQuotas();
+      void refreshApiKeyPoolSection(models);
       const content = document.createDocumentFragment();
       const groups = new Map<string, CustomModelEntry[]>();
       for (const model of models) {
@@ -1416,6 +1613,32 @@ window.addEventListener('DOMContentLoaded', () => {
         'password',
       );
       apiKey.placeholder = preset().keyRequired ? 'Enter provider API key' : 'Optional for local servers';
+      const apiKeysLabel = element('label', 'agy-field');
+      apiKeysLabel.append(element('span', '', 'Additional API keys (usage-based pool)'));
+      const apiKeysInput = document.createElement('textarea');
+      apiKeysInput.id = 'agy-api-keys';
+      apiKeysInput.className = 'agy-input';
+      apiKeysInput.rows = 4;
+      apiKeysInput.placeholder = 'Optional: additional API keys (one per line or comma-separated)';
+      apiKeysInput.value = Array.isArray(existing?.apiKeys) ? existing.apiKeys.join('\n') : '';
+      apiKeysLabel.append(apiKeysInput);
+      body.append(apiKeysLabel);
+      const apiKeyRouting = selectField(
+        body,
+        'API key routing',
+        'agy-api-key-routing',
+        [
+          ['usage-based', 'Usage-based (least used)'],
+          ['round-robin', 'Round-robin'],
+          ['fill-first', 'Fill-first (failover)'],
+        ],
+        String(existing?.apiKeyRouting || 'usage-based'),
+      );
+      const parseApiKeys = () =>
+        apiKeysInput.value
+          .split(/[\r\n,]+/)
+          .map((item) => item.trim())
+          .filter(Boolean);
       const opencodeAuth = selectField(body, 'OpenCode authentication', 'agy-opencode-auth',
         [['auth', 'API key'], ['noAuth', 'Keyless request']], existing?.apiKey && existing.apiKey !== 'none' ? 'auth' : 'noAuth');
       const opencodeHint = element('p', 'agy-muted', 'OpenCode may restrict keyless free models to its own app. If the service rejects this client, add an API key or choose another model/provider.');
@@ -1427,7 +1650,10 @@ window.addEventListener('DOMContentLoaded', () => {
       const updateOpencodeAuth = () => {
         opencodeAuth.closest('label')!.hidden = !isOpencode();
         opencodeHint.hidden = !isOpencode();
-        apiKey.closest('label')!.hidden = provider.value === 'google-cloudcode' || keylessOpencode();
+        const hideKeys = provider.value === 'google-cloudcode' || keylessOpencode();
+        apiKey.closest('label')!.hidden = hideKeys;
+        apiKeysLabel.hidden = hideKeys;
+        apiKeyRouting.closest('label')!.hidden = hideKeys;
       };
       opencodeAuth.addEventListener('change', updateOpencodeAuth);
       apiUrl.addEventListener('input', updateOpencodeAuth);
@@ -1759,10 +1985,13 @@ window.addEventListener('DOMContentLoaded', () => {
           if (!hasWorkersAuthentication(customHeaders))
             throw new Error('Enter a Cloudflare Workers AI API token or authentication headers.');
         }
+        const parsedKeys = keylessOpencode() || provider.value === 'google-cloudcode' ? [] : parseApiKeys();
         return {
           provider: provider.value,
           apiUrl: endpoint,
           apiKey: keylessOpencode() ? 'none' : apiKey.value.trim() || 'none',
+          apiKeys: parsedKeys.length ? parsedKeys : undefined,
+          apiKeyRouting: parsedKeys.length ? (apiKeyRouting.value as 'usage-based' | 'round-robin' | 'fill-first') : undefined,
           apiFormat: apiFormat.value,
           name: existing?.name,
           allowUnauthorized: tls.value === 'true',
@@ -1787,7 +2016,7 @@ window.addEventListener('DOMContentLoaded', () => {
       }
       function modelConfig(id: string, title: string, localName?: string): CustomModelEntry {
         if (!id.trim() || /\s/.test(id.trim())) throw new Error('Enter a model ID without spaces.');
-        if (preset().keyRequired && !keylessOpencode() && !apiKey.value.trim() && !workersConnection())
+        if (preset().keyRequired && !keylessOpencode() && !apiKey.value.trim() && !parseApiKeys().length && !workersConnection())
           throw new Error('Enter an API key for this provider.');
         if (provider.value === 'google-cloudcode' && !readAccounts().some((account) => account.enabled !== false))
           throw new Error('Add and enable at least one Google account.');
@@ -1808,6 +2037,8 @@ window.addEventListener('DOMContentLoaded', () => {
           provider: provider.value,
           apiUrl: apiUrl.value.trim(),
           apiKey: keylessOpencode() ? 'none' : apiKey.value.trim() || 'none',
+          apiKeys: keylessOpencode() || provider.value === 'google-cloudcode' ? undefined : (parseApiKeys().length ? parseApiKeys() : undefined),
+          apiKeyRouting: keylessOpencode() || provider.value === 'google-cloudcode' ? undefined : (parseApiKeys().length ? (apiKeyRouting.value as 'usage-based' | 'round-robin' | 'fill-first') : undefined),
           externalModelName: id.trim(),
           displayName: title || id.trim(),
           description: description.value.trim(),
@@ -2167,6 +2398,8 @@ window.addEventListener('DOMContentLoaded', () => {
     );
     const summary = element('div');
     summary.id = 'agy-diagnostics-summary';
+    const keyPoolBox = element('div');
+    keyPoolBox.id = 'agy-diagnostics-key-pool';
     const search = field(body, 'Filter by model or provider', 'agy-diagnostics-search');
     const recent = element('div');
     const list = element('div');
@@ -2198,6 +2431,21 @@ window.addEventListener('DOMContentLoaded', () => {
             : 'Token usage: unknown. No provider-reported usage received yet.',
         ),
       );
+      keyPoolBox.replaceChildren();
+      const poolEntries = Array.isArray(snapshot.keyPool) ? snapshot.keyPool : [];
+      if (poolEntries.length) {
+        keyPoolBox.append(element('h3', '', `API key pool usage (${poolEntries.length} keys)`));
+        for (const k of poolEntries) {
+          const cd = k.inCooldown ? ` · cooldown ${Math.ceil(k.cooldownRemainingMs / 1000)}s` : '';
+          keyPoolBox.append(
+            element(
+              'div',
+              'agy-muted',
+              `${k.modelName} · key #${k.keyId} · ${k.totalRequests} req · ${token(k.totalTokens)} tok · active ${k.activeRequests}${k.consecutiveFailures ? ` · ${k.consecutiveFailures} err` : ''}${cd}`,
+            ),
+          );
+        }
+      }
       recent.replaceChildren();
       if (snapshot.recentModels.length)
         recent.append(element('p', 'agy-muted', `Recently used: ${snapshot.recentModels.join(' · ')}`));
@@ -2255,7 +2503,7 @@ window.addEventListener('DOMContentLoaded', () => {
         status,
       ),
     );
-    body.append(summary, recent, actions, output, list);
+    body.append(summary, keyPoolBox, recent, actions, output, list);
     await refresh();
   }
 
@@ -2403,6 +2651,10 @@ window.addEventListener('DOMContentLoaded', () => {
     fleet.id = 'agy-google-account-pool-section';
     fleet.setAttribute('aria-label', 'Google account fleet and quotas');
     fleet.hidden = true;
+    const keyPoolSection = element('div', 'agy-fleet');
+    keyPoolSection.id = 'agy-api-key-pool-section';
+    keyPoolSection.setAttribute('aria-label', 'API key pool usage');
+    keyPoolSection.hidden = true;
     const status = statusNode();
     status.id = 'agy-main-status';
     section.prepend(
@@ -2410,7 +2662,7 @@ window.addEventListener('DOMContentLoaded', () => {
       element('p', 'agy-muted', 'Provider connections, local models and remote gateways.'),
       actions,
     );
-    section.append(status, fleet, content);
+    section.append(status, fleet, keyPoolSection, content);
     mount.append(section);
     void renderCustomModelsList();
   }
@@ -2495,10 +2747,165 @@ window.addEventListener('DOMContentLoaded', () => {
     pickerSearch = { menu, update, cleanup: () => { for (const node of displays.keys()) restore(node); box.remove(); empty.remove(); } };
     setTimeout(() => { if (box.isConnected && pickerVisible(menu)) input.focus(); }, 0);
   }
+  function checkChatUsageMenu(): void {
+    const candidates = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[role="menu"], [role="listbox"], [data-radix-menu-content], [data-radix-popper-content-wrapper]',
+      ),
+    );
+    const matching = candidates.filter((el) => {
+      if (
+        !pickerVisible(el) ||
+        el.closest('#agy-modal-overlay, #agy-custom-models-section') ||
+        el.querySelector('#agy-modal-overlay, #agy-custom-models-section, .agy-model-search-box')
+      ) {
+        return false;
+      }
+      const leaves = Array.from(el.querySelectorAll<HTMLElement>('*'))
+        .filter((node) => !node.children.length)
+        .map((node) => node.textContent?.trim() || '')
+        .filter(Boolean);
+      const text = leaves.length > 0 ? leaves.join(' ') : (el.textContent || '');
+      if (/\bView\s+Usage\b/i.test(text) || /\bCustom\s+Models\b/i.test(text)) return false;
+      const hasUsageHeader = leaves.slice(0, 3).some((label) => /\bUsage\b/i.test(label));
+      const hasGeminiArgon = /\bGemini\s+Models\b/i.test(text) && /\bargon\b/i.test(text);
+      return (hasUsageHeader || hasGeminiArgon) && /\b\d+%\s*left\b/i.test(text);
+    });
+    const container = matching
+      .filter((el) => !matching.some((other) => other !== el && el.contains(other)))
+      .sort((a, b) => (a.textContent || '').length - (b.textContent || '').length)[0];
+    if (!container || container.querySelector('#agy-chat-provider-usage')) return;
+    installStyles();
+    const box = element('div', 'agy-chat-usage-box');
+    box.id = 'agy-chat-provider-usage';
+    for (const event of ['pointerdown', 'mousedown', 'click']) {
+      box.addEventListener(event, (e) => e.stopPropagation());
+    }
+    const anchorNodes = Array.from(
+      container.querySelectorAll<HTMLElement>('div, li, p, section, article, [role="menuitem"], [role="option"]'),
+    ).filter((node) => node !== container && !node.closest('#agy-chat-provider-usage'));
+    const nodeText = (node: HTMLElement): string => {
+      const nodeLeaves = Array.from(node.querySelectorAll<HTMLElement>('*'))
+        .filter((child) => !child.children.length)
+        .map((child) => child.textContent?.trim() || '')
+        .filter(Boolean);
+      return nodeLeaves.length > 0 ? nodeLeaves.join(' ') : (node.textContent || '');
+    };
+    const isArgonWithPct = (node: HTMLElement): boolean => {
+      const t = nodeText(node);
+      return /\bargon\b/i.test(t) && /\b\d+%\s*left\b/i.test(t);
+    };
+    const argonRowMatches = anchorNodes.filter(
+      (node) => isArgonWithPct(node) && !anchorNodes.some((other) => other !== node && node.contains(other) && isArgonWithPct(other)),
+    );
+    const argonFallbackMatches = anchorNodes.filter(
+      (node) => /\bargon\b/i.test(nodeText(node)) && !anchorNodes.some((other) => other !== node && node.contains(other) && /\bargon\b/i.test(nodeText(other))),
+    );
+    const argonAnchor =
+      argonRowMatches[argonRowMatches.length - 1] || argonFallbackMatches[argonFallbackMatches.length - 1];
+    if (argonAnchor && argonAnchor !== container) {
+      const cs = window.getComputedStyle(argonAnchor);
+      box.style.paddingLeft = cs.paddingLeft && cs.paddingLeft !== '0px' ? cs.paddingLeft : '12px';
+      box.style.paddingRight = cs.paddingRight && cs.paddingRight !== '0px' ? cs.paddingRight : '12px';
+      argonAnchor.insertAdjacentElement('afterend', box);
+    } else {
+      container.append(box);
+    }
+    const renderChatUsage = (providers: KeyPoolUsageProvider[]) => {
+      if (!box.isConnected) return;
+      box.replaceChildren();
+      for (const p of providers) {
+        const row = element('div', 'agy-chat-usage-row');
+        const head = element('div', 'agy-chat-usage-head');
+        const nameEl = element('strong', '', p.provider);
+        nameEl.style.textTransform = 'capitalize';
+        const valEl = element(
+          'span',
+          '',
+          formatRemainingUsage(
+            p.totalRemaining,
+            p.totalLimit,
+            p.limitUnit,
+            p.totalUsageUsd,
+            p.totalRequests,
+            p.totalTokens,
+          ),
+        );
+        valEl.style.color = '#d4d4d8';
+        head.append(nameEl, valEl);
+        const meta = element('div', 'agy-chat-usage-meta');
+        meta.append(element('span', '', `${p.keyCount} keys · ${p.totalRequests} req · ${p.totalTokens.toLocaleString()} tok`));
+        row.append(head, meta);
+        if (p.totalRemaining !== undefined && p.totalLimit !== undefined && p.totalLimit > 0) {
+          const progress = element('progress', 'agy-usage-progress');
+          progress.style.height = '4px';
+          progress.max = p.totalLimit;
+          progress.value = Math.max(0, Math.min(p.totalLimit, p.totalRemaining));
+          row.append(progress);
+        }
+        box.append(row);
+      }
+      for (const el of [container, ...Array.from(container.querySelectorAll<HTMLElement>('*'))]) {
+        const cs = window.getComputedStyle(el);
+        if (cs.maxHeight && cs.maxHeight !== 'none') {
+          el.style.maxHeight = 'min(85vh, 600px)';
+        }
+      }
+      window.dispatchEvent(new Event('resize'));
+    };
+    if (cachedKeyPoolUsage?.success && cachedKeyPoolUsage.providers?.length) {
+      renderChatUsage(cachedKeyPoolUsage.providers);
+    }
+    void (async () => {
+      let res: KeyPoolUsageResult | undefined;
+      try {
+        res = (await ipcRenderer.invoke('storage:get-key-pool-usage', { refresh: false })) as KeyPoolUsageResult;
+      } catch {
+        res = undefined;
+      }
+      if (!box.isConnected) return;
+      const providers = Array.isArray(res?.providers) ? res.providers : [];
+      if (!res?.success || providers.length === 0) {
+        box.remove();
+        return;
+      }
+      cachedKeyPoolUsage = res;
+      renderChatUsage(providers);
+      if (
+        !autoRefreshedChatUsage &&
+        providers.every((p) => p.totalRemaining === undefined && p.totalUsageUsd === undefined)
+      ) {
+        autoRefreshedChatUsage = true;
+        try {
+          const refreshed = (await ipcRenderer.invoke('storage:get-key-pool-usage', {
+            refresh: true,
+          })) as KeyPoolUsageResult;
+          if (!box.isConnected) return;
+          const refreshedProviders = Array.isArray(refreshed?.providers) ? refreshed.providers : [];
+          if (refreshed?.success && refreshedProviders.length > 0) {
+            cachedKeyPoolUsage = refreshed;
+            renderChatUsage(refreshedProviders);
+          }
+        } catch {
+          // Ignore background refresh errors
+        }
+      }
+    })();
+  }
   function setupInjectionObserver(): void {
     injectCustomModelsSection();
     if (!document.body) return;
     checkModelPickerSearch();
+    checkChatUsageMenu();
+    if (!cachedKeyPoolUsage) {
+      void ipcRenderer
+        .invoke('storage:get-key-pool-usage', { refresh: false })
+        .then((res) => {
+          const typed = res as KeyPoolUsageResult | undefined;
+          if (typed?.success && Array.isArray(typed.providers)) cachedKeyPoolUsage = typed;
+        })
+        .catch(() => undefined);
+    }
     fleetTimer = setInterval(() => { void refreshFleetQuotas(); }, 30_000);
     let pending: ReturnType<typeof setTimeout> | undefined;
     const observer = new MutationObserver(() => {
@@ -2507,6 +2914,7 @@ window.addEventListener('DOMContentLoaded', () => {
         pending = undefined;
         injectCustomModelsSection();
         checkModelPickerSearch();
+        checkChatUsageMenu();
       }, 150);
     });
     observer.observe(document.body, {

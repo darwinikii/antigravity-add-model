@@ -6,6 +6,7 @@ exports.getRecentModelNames = getRecentModelNames;
 exports.clearDiagnostics = clearDiagnostics;
 /** Process-local, bounded diagnostics. No prompts, response text, URLs or credentials are retained. */
 const node_crypto_1 = require("node:crypto");
+const apiKeyPool_1 = require("./proxy/apiKeyPool");
 const MAX_REQUESTS = 200;
 const requests = [];
 let epoch = 0;
@@ -35,6 +36,9 @@ function beginDiagnosticRequest(input) {
             delete usage.inputTokens;
             delete usage.outputTokens;
             delete usage.cachedTokens;
+        },
+        getUsage() {
+            return { ...usage };
         },
         observe(value, format) {
             if (finished || !value || typeof value !== 'object')
@@ -114,6 +118,7 @@ function getDiagnostics() {
             cachedTokens: total('cachedTokens'),
         },
         recentModels,
+        keyPool: (0, apiKeyPool_1.getApiKeyPoolSnapshot)(),
         requests: requests.map((r) => ({ ...r })),
     };
 }

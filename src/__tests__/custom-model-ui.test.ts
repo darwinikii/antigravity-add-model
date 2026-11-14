@@ -100,6 +100,7 @@ async function fixture(
         },
       ],
     }),
+    'storage:get-key-pool-usage': () => ({ success: true, providers: [] }),
     'storage:clear-diagnostics': () => ({ success: true }),
     'storage:discover-models': () => ({
       success: true,
@@ -1583,5 +1584,174 @@ describe('Google fleet and native picker search', () => {
     submenu.innerHTML='<span>Model</span><button>Gemini</button><button>View Usage</button>';
     f.document.body.append(submenu); await new Promise(done=>setTimeout(done,250));
     expect(submenu.querySelector('.agy-model-search-input')).toBeNull();
+  });
+  it('renders provider key pool usage cards and expands individual key rows', async () => {
+    const f = await fixture();
+    f.handlers['storage:get-key-pool-usage'] = () => ({
+      success: true,
+      providers: [
+        {
+          provider: 'openai',
+          modelNames: ['gpt-4o'],
+          keyCount: 2,
+          readyCount: 2,
+          cooldownCount: 0,
+          totalRequests: 12,
+          totalTokens: 4500,
+          totalRemaining: 15,
+          totalLimit: 20,
+          limitUnit: 'usd',
+          keys: [
+            {
+              keyId: 'key-111111',
+              label: 'Primary Key',
+              modelName: 'gpt-4o',
+              totalRequests: 7,
+              totalTokens: 2500,
+              activeRequests: 0,
+              consecutiveFailures: 0,
+              inCooldown: false,
+              cooldownRemainingMs: 0,
+              limitRemaining: 10,
+              limitTotal: 10,
+              limitUnit: 'usd',
+            },
+            {
+              keyId: 'key-222222',
+              label: 'Backup Key',
+              modelName: 'gpt-4o',
+              totalRequests: 5,
+              totalTokens: 2000,
+              activeRequests: 0,
+              consecutiveFailures: 0,
+              inCooldown: false,
+              cooldownRemainingMs: 0,
+              limitRemaining: 5,
+              limitTotal: 10,
+              limitUnit: 'usd',
+            },
+          ],
+        },
+        {
+          provider: 'anthropic',
+          modelNames: ['claude-3-7-sonnet'],
+          keyCount: 1,
+          readyCount: 0,
+          cooldownCount: 1,
+          totalRequests: 3,
+          totalTokens: 900,
+          totalRemaining: 400,
+          totalLimit: 1000,
+          limitUnit: 'requests',
+          keys: [
+            {
+              keyId: 'key-333333',
+              label: 'Claude Key',
+              modelName: 'claude-3-7-sonnet',
+              totalRequests: 3,
+              totalTokens: 900,
+              activeRequests: 0,
+              consecutiveFailures: 1,
+              inCooldown: true,
+              cooldownRemainingMs: 12000,
+              limitRemaining: 400,
+              limitTotal: 1000,
+              limitUnit: 'requests',
+            },
+          ],
+        },
+      ],
+    });
+    await f.click('Edit', f.document.getElementById('agy-custom-models-content')!);
+    await f.click('Save model');
+    const poolSection = f.document.getElementById('agy-api-key-pool-section')!;
+    await vi.waitFor(() => expect(poolSection.hidden).toBe(false));
+    expect(poolSection.querySelectorAll('.agy-usage-card')).toHaveLength(2);
+    expect(poolSection.textContent).toContain('openai');
+    expect(poolSection.textContent).toContain('$15.00 / $20.00 remaining (75%)');
+    expect(poolSection.textContent).toContain('anthropic');
+    expect(poolSection.textContent).toContain(`400 / ${(1000).toLocaleString()} requests remaining (40%)`);
+    expect(poolSection.querySelectorAll('.agy-usage-key-row')).toHaveLength(0);
+    await f.click('Expand keys (2)', poolSection);
+    expect(poolSection.querySelectorAll('.agy-usage-key-row')).toHaveLength(2);
+    expect(poolSection.textContent).toContain('Primary Key (#key-11)');
+    expect(poolSection.textContent).toContain('Backup Key (#key-22)');
+  });
+
+  it('injects aggregate provider usage only into the real Usage menu without expand buttons', async () => {
+    const f = await fixture();
+    f.handlers['storage:get-key-pool-usage'] = () => ({
+      success: true,
+      providers: [
+        {
+          provider: 'openrouter',
+          modelNames: ['openai/gpt-4o'],
+          keyCount: 2,
+          readyCount: 2,
+          cooldownCount: 0,
+          totalRequests: 7,
+          totalTokens: 1200,
+          totalUsageUsd: 0.1234,
+          limitUnit: 'usd',
+          keys: [],
+        },
+        {
+          provider: 'custom',
+          modelNames: ['my-model'],
+          keyCount: 1,
+          readyCount: 1,
+          cooldownCount: 0,
+          totalRequests: 3,
+          totalTokens: 500,
+          keys: [],
+        },
+      ],
+    });
+
+    // Settings -> Models dialog containing #agy-custom-models-section + Argon + 14% left should NOT receive the chat usage box
+    const settingsDialog = f.document.createElement('div');
+    settingsDialog.setAttribute('role', 'dialog');
+    settingsDialog.innerHTML =
+      '<div id="agy-custom-models-section"><h2>Custom Models</h2></div><div>Gemini 4 Argon</div><div>14% left</div>';
+    f.document.body.append(settingsDialog);
+
+    // Model menu with search box and View Usage should NOT receive the chat usage box
+    const modelMenu = f.document.createElement('div');
+    modelMenu.setAttribute('role', 'menu');
+    const searchBox = f.document.createElement('div');
+    searchBox.className = 'agy-model-search-box';
+    modelMenu.append(searchBox);
+    const argonItem = f.document.createElement('div');
+    argonItem.textContent = 'Argon 100% left View Usage';
+    modelMenu.append(argonItem);
+    f.document.body.append(modelMenu);
+
+    // Real Usage menu (outer wrapper + inner menu)
+    const usageWrapper = f.document.createElement('div');
+    usageWrapper.setAttribute('data-radix-popper-content-wrapper', '');
+    const usageMenu = f.document.createElement('div');
+    usageMenu.setAttribute('role', 'menu');
+    const usageHeader = f.document.createElement('div');
+    usageHeader.textContent = 'Usage';
+    const geminiModelsHeader = f.document.createElement('div');
+    geminiModelsHeader.textContent = 'Gemini Models';
+    const argonRow = f.document.createElement('div');
+    argonRow.innerHTML = '<span>Gemini 4 Argon</span><span>14% left</span>';
+    usageMenu.append(usageHeader, geminiModelsHeader, argonRow);
+    usageWrapper.append(usageMenu);
+    f.document.body.append(usageWrapper);
+
+    await vi.waitFor(() => expect(usageMenu.querySelector('#agy-chat-provider-usage')).not.toBeNull());
+    expect(settingsDialog.querySelector('#agy-chat-provider-usage')).toBeNull();
+    expect(modelMenu.querySelector('#agy-chat-provider-usage')).toBeNull();
+    const box = usageMenu.querySelector('#agy-chat-provider-usage')!;
+    expect(argonRow.nextElementSibling).toBe(box);
+    expect(box.textContent).toContain('openrouter');
+    expect(box.textContent).toContain('2 keys · 7 req');
+    expect(box.textContent).toContain('$0.1234 used');
+    expect(box.textContent).toContain('custom');
+    expect(box.textContent).toContain('1 keys · 3 req');
+    expect(box.textContent).toContain(`3 req · ${(500).toLocaleString()} tok`);
+    expect(box.querySelector('button')).toBeNull();
   });
 });

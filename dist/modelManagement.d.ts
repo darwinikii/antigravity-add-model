@@ -7,6 +7,7 @@ export interface ProbeParams {
     provider: string;
     apiUrl: string;
     apiKey?: string;
+    apiKeys?: string[];
     apiFormat?: 'openai' | 'responses' | 'anthropic' | 'google';
     externalModelName?: string;
     allowUnauthorized?: boolean;
@@ -54,6 +55,39 @@ export declare function createModelManager(directory: string, codec: SecretCodec
             displayName: string;
         }[];
         status: number;
+    }>;
+    getKeyPoolUsage: (input?: {
+        refresh?: boolean;
+    }) => Promise<{
+        success: boolean;
+        providers: {
+            provider: string;
+            modelNames: string[];
+            keyCount: number;
+            readyCount: number;
+            cooldownCount: number;
+            totalRequests: number;
+            totalTokens: number;
+            totalRemaining: number;
+            totalLimit: number;
+            totalUsageUsd: number;
+            limitUnit: "requests" | "usd" | "tokens";
+            keys: {
+                keyId: string;
+                label: string;
+                modelName: string;
+                totalRequests: number;
+                totalTokens: number;
+                activeRequests: number;
+                consecutiveFailures: number;
+                inCooldown: boolean;
+                cooldownRemainingMs: number;
+                limitRemaining?: number;
+                limitTotal?: number;
+                limitUnit?: "usd" | "requests" | "tokens";
+                usageUsd?: number;
+            }[];
+        }[];
     }>;
     createEffortVariants(name: string): {
         success: boolean;

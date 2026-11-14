@@ -1,6 +1,7 @@
 /** Process-local, bounded diagnostics. No prompts, response text, URLs or credentials are retained. */
 import { randomUUID } from 'node:crypto';
 import type { ApiFormat } from './providers';
+import { getApiKeyPoolSnapshot } from './proxy/apiKeyPool';
 
 export type DiagnosticOutcome = 'succeeded' | 'failed' | 'cancelled';
 export interface DiagnosticRequest {
@@ -54,6 +55,9 @@ export function beginDiagnosticRequest(input: {
       delete usage.inputTokens;
       delete usage.outputTokens;
       delete usage.cachedTokens;
+    },
+    getUsage(): { inputTokens?: number; outputTokens?: number; cachedTokens?: number } {
+      return { ...usage };
     },
     observe(value: unknown, format: ApiFormat): void {
       if (finished || !value || typeof value !== 'object') return;
@@ -132,6 +136,7 @@ export function getDiagnostics() {
       cachedTokens: total('cachedTokens'),
     },
     recentModels,
+    keyPool: getApiKeyPoolSnapshot(),
     requests: requests.map((r) => ({ ...r })),
   };
 }

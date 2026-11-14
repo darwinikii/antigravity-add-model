@@ -93,6 +93,7 @@ export function createModelActions(
     'storage:google-remove-account': manager.googleRemoveAccount,
     'storage:get-diagnostics': getDiagnostics,
     'storage:clear-diagnostics': clearDiagnostics,
+    'storage:get-key-pool-usage': manager.getKeyPoolUsage,
     'storage:get-chat-context-usage': (payload?: unknown) =>
       getContextInformation(payload, path.dirname(manager.store.filename), manager.store.list()),
   };

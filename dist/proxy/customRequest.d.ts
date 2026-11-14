@@ -17,6 +17,7 @@ export declare function getProxyMetrics(): {
     fallbacks: number;
     circuitSkips: number;
     accountSwitches: number;
+    apiKeySwitches: number;
 };
 export declare function stopCustomRequests(): void;
 export declare function buildFallbackChain(primary: CustomModel, allModels: CustomModel[]): CustomModel[];

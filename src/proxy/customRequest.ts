@@ -33,6 +33,7 @@ import { subagentRouting, SubagentRoutingError } from './subagentRouting';
 import { resolveConfiguredSubagentModel } from './subagentModels';
 import { isGoogleQuotaFailure } from './googlePoolFailover';
 import { reasoningReplayCache } from './reasoningReplay';
+import { acquireApiKey, resolveModelApiKeys, updateApiKeyQuota, type ApiKeyLease } from './apiKeyPool';
 
 const circuits = new CircuitBreaker();
 const controllers = new Set<AbortController>();
@@ -47,6 +48,7 @@ const counts = {
   fallbacks: 0,
   circuitSkips: 0,
   accountSwitches: 0,
+  apiKeySwitches: 0,
 };
 export function getProxyMetrics() {
   return { ...counts, circuits: circuits.snapshot() };
@@ -290,7 +292,10 @@ export async function runCustomModelRequest(
         cloudCode && kind !== 'generation-test'
           ? (model.googleAccounts || []).filter((account) => account.enabled !== false).length
           : 0;
-      const attemptsAllowed = retries + Math.max(0, accountCount - 1);
+      const apiKeys = resolveModelApiKeys(model);
+      const keyCount = !cloudCode && kind !== 'generation-test' ? apiKeys.length : 0;
+      const attemptsAllowed = retries + Math.max(0, accountCount - 1) + Math.max(0, keyCount - 1);
+      const triedApiKeys = new Set<string>();
       for (let attempt = 0; attempt <= attemptsAllowed; attempt++) {
         const stateKey = randomUUID();
         let replayReasoning = '';
@@ -311,6 +316,7 @@ export async function runCustomModelRequest(
         };
         let request: http.ClientRequest | undefined;
         let accountLease: GoogleAccountLease | undefined;
+        let keyLease: ApiKeyLease | undefined;
         let totalTimer: ReturnType<typeof setTimeout> | undefined;
         let headerLatencyMs: number | undefined;
         const abort = () => request?.destroy(new Error('Cancelled'));
@@ -390,7 +396,12 @@ export async function runCustomModelRequest(
                   );
             url = new URL(target);
             if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Unsupported endpoint protocol');
-            headers = registry.getProviderHeaders(model.provider, cloudCode ? '' : model.apiKey, format, model.apiUrl);
+            if (!cloudCode && apiKeys.length > 0) {
+              keyLease = acquireApiKey(model.name, apiKeys, model.apiKeyRouting || 'usage-based', triedApiKeys);
+              triedApiKeys.add(keyLease.apiKey);
+            }
+            const effectiveApiKey = cloudCode ? '' : keyLease?.apiKey ?? model.apiKey;
+            headers = registry.getProviderHeaders(model.provider, effectiveApiKey, format, model.apiUrl);
             if (accountLease) {
               url = new URL(googleAccountEndpoint(accountLease.account, model.apiUrl));
               if (accountLease.account.authMode === 'antigravity' && !accountLease.account.project)
@@ -450,10 +461,37 @@ export async function runCustomModelRequest(
           });
           headerLatencyMs = Date.now() - upstreamStartedAt;
           const status = upstream.statusCode || 502;
+          if (keyLease) {
+            const parseNumHeader = (name: string): number | undefined => {
+              const raw = upstream.headers[name];
+              const str = Array.isArray(raw) ? raw[0] : raw;
+              if (str === undefined || str === '') return undefined;
+              const num = Number(str);
+              return Number.isFinite(num) ? num : undefined;
+            };
+            const remReq = parseNumHeader('x-ratelimit-remaining-requests');
+            const limReq = parseNumHeader('x-ratelimit-limit-requests');
+            const remTok = parseNumHeader('x-ratelimit-remaining-tokens');
+            const limTok = parseNumHeader('x-ratelimit-limit-tokens');
+            if (remReq !== undefined || limReq !== undefined) {
+              updateApiKeyQuota(model.name, keyLease.apiKey, {
+                limitRemaining: remReq,
+                limitTotal: limReq,
+                limitUnit: 'requests',
+              });
+            } else if (remTok !== undefined || limTok !== undefined) {
+              updateApiKeyQuota(model.name, keyLease.apiKey, {
+                limitRemaining: remTok,
+                limitTotal: limTok,
+                limitUnit: 'tokens',
+              });
+            }
+          }
           if (status < 200 || status >= 300) {
             const errorBody =
               status === 400 ||
               status === 422 ||
+              (!cloudCode && status === 429) ||
               (cloudCode && [403, 429].includes(status)) ||
               (opencode && [401, 403].includes(status))
                 ? await boundedErrorBody(upstream)
@@ -462,7 +500,39 @@ export async function runCustomModelRequest(
               cloudCode && isGoogleQuotaFailure(status, errorBody)
                 ? classifyGoogleRateLimit(errorBody, upstream.headers['retry-after'])
                 : undefined;
-            const retryAfter = decision?.retryAfterMs ?? parseRetryAfter(upstream.headers['retry-after']);
+            let openRouterResetDelay = 0;
+            if (!cloudCode && status === 429) {
+              const rawReset = Number(upstream.headers['x-ratelimit-reset']);
+              let headerResetDelay = 0;
+              if (Number.isFinite(rawReset) && rawReset > 0) {
+                const resetMs = rawReset < 1e12 ? rawReset * 1000 : rawReset;
+                headerResetDelay = resetMs > Date.now() ? resetMs - Date.now() : 0;
+              }
+              const isOpenRouter = model.provider === 'openrouter' || /openrouter\.ai/i.test(model.apiUrl);
+              const rawLimitHeader = upstream.headers['x-ratelimit-limit'];
+              const rawLimit = Number(rawLimitHeader);
+              const hasLowFreeLimit =
+                rawLimitHeader !== undefined &&
+                rawLimitHeader !== '' &&
+                Number.isFinite(rawLimit) &&
+                rawLimit <= 50;
+              if (headerResetDelay > 0) {
+                openRouterResetDelay = headerResetDelay;
+              } else if (
+                isOpenRouter &&
+                (errorBody.includes('free-models-per-day') || (/:free\b/i.test(externalName) && hasLowFreeLimit))
+              ) {
+                const nowDate = new Date();
+                const nextUtcMidnight = Date.UTC(
+                  nowDate.getUTCFullYear(),
+                  nowDate.getUTCMonth(),
+                  nowDate.getUTCDate() + 1,
+                );
+                openRouterResetDelay = Math.max(0, nextUtcMidnight - Date.now());
+              }
+            }
+            const retryAfter =
+              decision?.retryAfterMs ?? (openRouterResetDelay || parseRetryAfter(upstream.headers['retry-after']));
             const hint = status === 400 || status === 422 ? toolSchemaErrorHint(errorBody) : '';
             upstream.destroy();
             throw new UpstreamError(
@@ -654,8 +724,7 @@ export async function runCustomModelRequest(
             if (
               kind === 'generation-test' &&
               !mapped.candidates.some((candidate) => {
-                const content = (candidate as { content?: { parts?: { text?: unknown; thought?: boolean }[] } })
-                  ?.content;
+                const content = (candidate as { content?: { parts?: { text?: unknown; thought?: boolean }[] } })?.content;
                 return (
                   Array.isArray(content?.parts) &&
                   content.parts.some(
@@ -667,6 +736,7 @@ export async function runCustomModelRequest(
               // The short test can exhaust its output budget despite a healthy account.
               // Record the accepted upstream response before the logical test failure.
               accountLease?.release({ status, latencyMs: headerLatencyMs });
+              keyLease?.release({ status, tokens: 0 });
               throw new UpstreamError(
                 'The provider did not return generated text. Check the model and test output budget.',
                 502,
@@ -693,7 +763,9 @@ export async function runCustomModelRequest(
             ]);
           circuits.succeed(circuitKey);
           completed = true;
+          const used = diagnostic.getUsage();
           accountLease?.release({ status, latencyMs: headerLatencyMs });
+          keyLease?.release({ status, tokens: (used.inputTokens || 0) + (used.outputTokens || 0) });
           counts.succeeded += 1;
           res.end();
           return;
@@ -707,6 +779,7 @@ export async function runCustomModelRequest(
             cooldownReason: failure.googleRateLimit?.reason,
             cancelled: signal.aborted,
           });
+          keyLease?.release({ status: failure.status, retryAfterMs: failure.retryAfter || undefined, cancelled: signal.aborted });
           if (signal.aborted) {
             circuits.cancel(circuitKey);
             break modelLoop;
@@ -723,7 +796,20 @@ export async function runCustomModelRequest(
             counts.accountSwitches += 1;
             continue;
           }
-          if (failure.retryable && attempt < retries && Date.now() < deadline) {
+          if (
+            keyLease &&
+            triedApiKeys.size < apiKeys.length &&
+            [401, 402, 403, 408, 429, 500, 502, 503, 504].includes(failure.status)
+          ) {
+            counts.apiKeySwitches += 1;
+            continue;
+          }
+          if (
+            failure.retryable &&
+            attempt < retries &&
+            Date.now() < deadline &&
+            (!failure.retryAfter || failure.retryAfter <= Math.max(0, deadline - Date.now()))
+          ) {
             counts.retries += 1;
             // Tear down the old attempt before waiting; timeout and error cannot each schedule a retry.
             request?.destroy();
@@ -739,6 +825,7 @@ export async function runCustomModelRequest(
           signal.removeEventListener('abort', abort);
           request?.destroy();
           accountLease?.release();
+          keyLease?.release();
           clearRequestState(stateKey);
         }
       }

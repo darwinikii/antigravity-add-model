@@ -277,6 +277,7 @@ describe('standalone custom model addon', () => {
       'storage:google-remove-account',
       'storage:get-diagnostics',
       'storage:clear-diagnostics',
+      'storage:get-key-pool-usage',
       'storage:get-chat-context-usage',
     ]);
     expect(fixture.exposed).toEqual({});

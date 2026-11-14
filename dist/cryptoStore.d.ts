@@ -21,7 +21,9 @@ export declare function decryptString(encryptedText: string): string;
 export declare function protectStoredSecret(value: string): string;
 interface ModelWithKey {
     apiKey?: string;
+    apiKeys?: string[];
     encrypted?: boolean;
+    encryptedApiKeys?: boolean;
     provider?: string;
     [key: string]: unknown;
 }

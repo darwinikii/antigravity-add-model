@@ -3,12 +3,14 @@ export interface ModelEntry {
     provider: string;
     apiUrl: string;
     apiKey?: string;
+    apiKeys?: string[];
     externalModelName: string;
     displayName?: string;
     description?: string;
     enabled?: boolean;
     nativeRoles?: ('orchestrator' | 'executor')[];
     encrypted?: boolean;
+    encryptedApiKeys?: boolean;
     [key: string]: unknown;
 }
 export interface SecretCodec {
