@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CustomModel } from '../proxy';
 import { catalogModelSlug, localModelSlug } from '../proxy/modelCatalog';
-import { resolveConfiguredSubagentModel } from '../proxy/subagentModels';
+import { resolveConfiguredSubagentModel, enabledSubagentModelHints } from '../proxy/subagentModels';
 
 const model = (name: string, enabled = true): CustomModel => ({
   name,
@@ -57,5 +57,73 @@ describe('configured subagent model selection', () => {
     expect(resolveConfiguredSubagentModel(models, localModelSlug(disabled))).toBeUndefined();
     disabled.enabled = true;
     expect(resolveConfiguredSubagentModel(models, disabled.name)).toBe(disabled);
+  });
+
+  it('case-insensitive matching on displayName, externalModelName, and name', () => {
+    const qwen = {
+      ...model('models/qwen4-35b-a3b-uncensored-ad-iq2_xxs'),
+      displayName: 'Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS',
+      externalModelName: 'qwen4-35b-a3b-uncensored-ad-iq2_xxs',
+    };
+    const models = [qwen];
+    expect(resolveConfiguredSubagentModel(models, 'qwen4-35b-a3b-uncensored-ad-iq2_xxs')).toBe(qwen);
+    expect(resolveConfiguredSubagentModel(models, 'Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS')).toBe(qwen);
+    expect(resolveConfiguredSubagentModel(models, 'QWEN4-35B-A3B-UNCENSORED-AD-IQ2_XXS')).toBe(qwen);
+    expect(resolveConfiguredSubagentModel(models, 'models/qwen4-35b-a3b-uncensored-ad-iq2_xxs')).toBe(qwen);
+    expect(resolveConfiguredSubagentModel(models, 'MODELS/QWEN4-35B-A3B-UNCENSORED-AD-IQ2_XXS')).toBe(qwen);
+  });
+
+  it('slug-normalized matching across _ / - / spaces and optional custom- prefix', () => {
+    const qwen = {
+      ...model('models/qwen4-35b-a3b-uncensored-ad-iq2_xxs'),
+      displayName: 'Qwen4 35B',
+      externalModelName: 'qwen4-35b-a3b-uncensored-ad-iq2_xxs',
+    };
+    const models = [qwen];
+    expect(resolveConfiguredSubagentModel(models, 'qwen4-35b-a3b-uncensored-ad-iq2-xxs')).toBe(qwen);
+    expect(resolveConfiguredSubagentModel(models, 'custom-qwen4-35b')).toBe(qwen);
+    expect(resolveConfiguredSubagentModel(models, 'Qwen4-35B')).toBe(qwen);
+    expect(resolveConfiguredSubagentModel(models, 'qwen4 35b a3b uncensored ad iq2 xxs')).toBe(qwen);
+    expect(resolveConfiguredSubagentModel(models, 'custom-Qwen4-35B')).toBe(qwen);
+  });
+
+  it('effort-group fallbackModelDisplayName matching', () => {
+    const effortModel: CustomModel = {
+      ...model('models/effort-high'),
+      effortGroup: {
+        id: 'my-group',
+        displayName: 'My Group',
+        suffix: 'high',
+        label: 'High',
+      },
+      displayName: '',
+      externalModelName: 'effort-model-high',
+    };
+    const models = [effortModel];
+    // fallbackModelDisplayName for effort group returns "My Group (High)"
+    expect(resolveConfiguredSubagentModel(models, 'My Group (High)')).toBe(effortModel);
+    expect(resolveConfiguredSubagentModel(models, 'my-group-high')).toBe(effortModel);
+    expect(resolveConfiguredSubagentModel(models, 'custom-my-group-high')).toBe(effortModel);
+  });
+
+  it('ambiguous case-insensitive/normalized matches still return undefined', () => {
+    const modelA = { ...model('models/model-a'), displayName: 'Same Name', externalModelName: 'model-a' };
+    const modelB = { ...model('models/model-b'), displayName: 'Same Name', externalModelName: 'model-b' };
+    const models = [modelA, modelB];
+    // Case-insensitive displayName match is ambiguous
+    expect(resolveConfiguredSubagentModel(models, 'same name')).toBeUndefined();
+    expect(resolveConfiguredSubagentModel(models, 'SAME NAME')).toBeUndefined();
+    // Slug-normalized match on displayName is ambiguous
+    expect(resolveConfiguredSubagentModel(models, 'same-name')).toBeUndefined();
+  });
+
+  it('enabledSubagentModelHints excludes disabled models', () => {
+    const enabled = model('models/enabled', true);
+    const disabled = model('models/disabled', false);
+    const models = [enabled, disabled];
+    const hints = enabledSubagentModelHints(models);
+    expect(hints.length).toBe(1);
+    expect(hints[0].name).toBe('models/enabled');
+    expect(hints[0].displayName).toBe('Same visible label');
   });
 });

@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   catalogModelSlug,
   effortGroupConflicts,
+  effortThinkingLevel,
   fallbackModelDisplayName,
+  formatEffortLabel,
   legacyModelSlug,
   withEffortGroups,
   type EffortGroup,
@@ -90,5 +92,33 @@ describe('effort groups', () => {
     expect(effortGroupConflicts([grouped, plain])[0].names).toEqual(['models/mux-luna-low']);
     expect(catalogModelSlug(plain, [grouped, plain])).not.toBe('custom-mux-luna-low');
     expect(catalogModelSlug(plain, [plain])).toBe('custom-mux-luna-low');
+  });
+
+  it('supports dynamic effort modes like max, minimal, and custom suffixes', () => {
+    const dynamicLevels = ['max', 'minimal', 'ultra-fast'].map((suffix) => ({
+      name: `models/mux-dyn-${suffix}`,
+      externalModelName: 'example/dyn',
+      effortGroup: {
+        id: 'mux-dyn',
+        displayName: 'Dynamic',
+        suffix,
+        label: formatEffortLabel(suffix),
+      },
+    })) as unknown as CustomModel[];
+
+    for (const item of dynamicLevels) {
+      expect(validateCustomModel({ ...item, apiUrl: 'http://x', provider: 'openai' } as never).valid).toBe(true);
+    }
+
+    type Grouped = { groupedModels: Record<string, { supportedThinkingLevels: { thinkingSuffix: string; thinkingDisplayName: string }[] }> };
+    const result = withEffortGroups({}, dynamicLevels) as Grouped;
+    expect(result.groupedModels['custom-mux-dyn'].supportedThinkingLevels).toEqual([
+      { thinkingSuffix: 'minimal', thinkingDisplayName: 'Minimal' },
+      { thinkingSuffix: 'max', thinkingDisplayName: 'Max' },
+      { thinkingSuffix: 'ultra-fast', thinkingDisplayName: 'Ultra Fast' },
+    ]);
+    expect(effortThinkingLevel('max')).toBe(100);
+    expect(effortThinkingLevel('minimal')).toBe(1);
+    expect(effortThinkingLevel('ultra-fast')).toBe(2);
   });
 });

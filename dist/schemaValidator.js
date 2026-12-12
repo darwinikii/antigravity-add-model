@@ -149,9 +149,9 @@ function validateCustomModel(model) {
         const g = m.effortGroup;
         const ok = g && typeof g === 'object' && typeof g.id === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(g.id) &&
             typeof g.displayName === 'string' && typeof g.label === 'string' &&
-            ['low', 'medium', 'high', 'xhigh'].includes(g.suffix);
+            typeof g.suffix === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(g.suffix);
         if (!ok)
-            return { valid: false, error: 'effortGroup needs a lowercase id, displayName, label and suffix low|medium|high|xhigh' };
+            return { valid: false, error: 'effortGroup needs a lowercase id, displayName, label and lowercase slug suffix' };
     }
     for (const field of ['reasoningEffort', 'compactionReasoningEffort']) {
         // 'max' is a valid provider effort (e.g. Meta Muse) for normal requests.

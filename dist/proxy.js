@@ -183,7 +183,7 @@ function customCloudCodeCatalog(upstream = {}) {
                 displayName: labels.get(model.name),
                 ...capabilities,
                 recommended: true,
-                ...(model.effortGroup ? { thinkingLevel: modelCatalog_1.EFFORT_THINKING_LEVEL[model.effortGroup.suffix] } : {}),
+                ...(model.effortGroup ? { thinkingLevel: (0, modelCatalog_1.effortThinkingLevel)(model.effortGroup.suffix) } : {}),
                 maxTokens: nativeCap.maxTokens,
                 maxOutputTokens: cap.maxOutputTokens,
                 tokenizerType: 'LLAMA_WITH_SPECIAL',
@@ -1404,7 +1404,7 @@ function handleRequest(req, res) {
                     if (!actualGeminiBody.labels && reqJson.labels && typeof reqJson.labels === 'object')
                         actualGeminiBody.labels = reqJson.labels;
                     const requestedCustomModel = matchCustomModel(customModels, modelName, modelId);
-                    const prepared = subagentRouting_1.subagentRouting.prepareRequest(actualGeminiBody, (selector) => (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, selector)?.name, requestedCustomModel?.name);
+                    const prepared = subagentRouting_1.subagentRouting.prepareRequest(actualGeminiBody, (selector) => (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, selector)?.name, requestedCustomModel?.name, (0, subagentModels_1.enabledSubagentModelHints)(customModels));
                     const matchedCustomModel = prepared.modelName
                         ? (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, prepared.modelName)
                         : requestedCustomModel;
@@ -1465,7 +1465,7 @@ function handleRequest(req, res) {
             try {
                 const geminiBody = JSON.parse(bodyStr);
                 const requestedCustomModel = matchCustomModel(customModels, matchedModelName);
-                const prepared = subagentRouting_1.subagentRouting.prepareRequest(geminiBody, (selector) => (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, selector)?.name, requestedCustomModel?.name);
+                const prepared = subagentRouting_1.subagentRouting.prepareRequest(geminiBody, (selector) => (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, selector)?.name, requestedCustomModel?.name, (0, subagentModels_1.enabledSubagentModelHints)(customModels));
                 const matchedCustomModel = prepared.modelName
                     ? (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, prepared.modelName)
                     : requestedCustomModel;

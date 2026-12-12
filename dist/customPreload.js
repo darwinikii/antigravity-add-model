@@ -1538,6 +1538,35 @@ window.addEventListener('DOMContentLoaded', () => {
                         }
                         : undefined,
                     reasoningEffort: effort.value || undefined,
+                    effortGroup: mode === 'edit' && existing?.effortGroup && typeof existing.effortGroup === 'object'
+                        ? effort.value.trim()
+                            ? (() => {
+                                const suffix = effort.value.trim().toLowerCase();
+                                const known = {
+                                    none: 'None',
+                                    off: 'Off',
+                                    minimal: 'Minimal',
+                                    low: 'Low',
+                                    medium: 'Medium',
+                                    high: 'High',
+                                    xhigh: 'Extra High',
+                                    max: 'Max',
+                                };
+                                const label = known[suffix] ??
+                                    (suffix
+                                        .split(/[-_\s]+/)
+                                        .filter(Boolean)
+                                        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+                                        .join(' ') ||
+                                        suffix);
+                                return {
+                                    ...existing.effortGroup,
+                                    suffix,
+                                    label,
+                                };
+                            })()
+                            : undefined
+                        : undefined,
                     compactionReasoningEffort: compactionEffort.value || undefined,
                     compactionThresholdPercent,
                     thinkingBudget: readNumber(thinking, 'Thinking budget'),

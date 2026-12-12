@@ -1,3 +1,4 @@
+import { type EffortGroup } from './proxy/modelCatalog';
 export interface ModelEntry {
     name: string;
     provider: string;
@@ -11,6 +12,7 @@ export interface ModelEntry {
     nativeRoles?: ('orchestrator' | 'executor')[];
     encrypted?: boolean;
     encryptedApiKeys?: boolean;
+    effortGroup?: EffortGroup;
     [key: string]: unknown;
 }
 export interface SecretCodec {

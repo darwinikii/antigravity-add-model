@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'crypto';
 import type { GeminiBody } from './requestOptions';
+import type { SubagentModelHint } from './subagentModels';
 
 type JsonObject = Record<string, unknown>;
 export type SubagentModelResolver = (selector: string) => string | undefined;
@@ -269,9 +270,11 @@ export class SubagentRoutingBridge {
   }
 
   private requireModel(name: string, resolve: SubagentModelResolver): string {
-    const selected = resolve(name);
+    // Sanitize: strip control characters and truncate to 120 chars
+    const safeName = name.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 120);
+    const selected = resolve(safeName);
     if (!selected)
-      throw new SubagentRoutingError('The requested subagent model is not an enabled configured custom model.', 400);
+      throw new SubagentRoutingError(`The requested subagent model "${safeName}" is not an enabled configured custom model.`, 400);
     return selected;
   }
 
@@ -310,10 +313,35 @@ export class SubagentRoutingBridge {
     });
   }
 
+  /**
+   * Build a description string for the invoke_subagent Model parameter that lists
+   * configured custom models. Idempotent: calling multiple times does not duplicate.
+   */
+  static buildModelDescription(availableModels?: readonly SubagentModelHint[]): string {
+    let desc = DESCRIPTION;
+    if (availableModels?.length) {
+      let items = '';
+      for (const model of availableModels) {
+        const safeName = model.name.replace(/[\x00-\x1f\x7f]/g, '');
+        const safeDisplay = (model.displayName ?? '').replace(/[\x00-\x1f\x7f]/g, '');
+        let entry = `"${safeName}"`;
+        if (safeDisplay && safeDisplay !== safeName && safeDisplay !== safeName.replace(/^models\//, '')) {
+          entry += ` (${safeDisplay})`;
+        }
+        const nextItems = items ? `${items}, ${entry}` : entry;
+        if (desc.length + nextItems.length + 2 > 2000) break; // "Configured custom models: " + items + "."
+        items = nextItems;
+      }
+      if (items) desc += ` Configured custom models: ${items}.`;
+    }
+    return desc;
+  }
+
   prepareRequest(
     body: GeminiBody,
     resolve: SubagentModelResolver,
     requestModelName?: string,
+    availableModels?: readonly SubagentModelHint[],
   ): {
     body: GeminiBody;
     context: SubagentRoutingContext;
@@ -392,14 +420,15 @@ export class SubagentRoutingBridge {
     }
 
     this.restoreHistory(prepared, context);
-    this.relaxTools(prepared);
+    this.relaxTools(prepared, availableModels);
     this.prune();
     context.modelName = modelName;
     return { body: prepared, context, modelName };
   }
 
-  private relaxTools(body: GeminiBody): void {
+  private relaxTools(body: GeminiBody, availableModels?: readonly SubagentModelHint[]): void {
     if (!Array.isArray(body.tools)) return;
+    const description = SubagentRoutingBridge.buildModelDescription(availableModels);
     for (const group of body.tools) {
       const declarations = object(group)?.functionDeclarations;
       if (!Array.isArray(declarations)) continue;
@@ -419,7 +448,7 @@ export class SubagentRoutingBridge {
             object(object(object(array?.items)?.properties)?.model);
           if (arrayModel) {
             delete arrayModel.enum;
-            arrayModel.description = DESCRIPTION;
+            arrayModel.description = description;
             changed = true;
           }
 
@@ -428,7 +457,7 @@ export class SubagentRoutingBridge {
             object(object(parameters.properties)?.Model) ?? object(object(parameters.properties)?.model);
           if (directModel) {
             delete directModel.enum;
-            directModel.description = DESCRIPTION;
+            directModel.description = description;
             changed = true;
           }
 
@@ -532,16 +561,16 @@ export class SubagentRoutingBridge {
         }
         const response = object(part.functionResponse);
         if (response?.name !== 'invoke_subagent') continue;
-        const id = identifier(response.id);
-        const pair = id ? pending.get(id) : pending.size === 1 ? [...pending.values()][0] : undefined;
+        const responseId = identifier(response.id);
+        const pair = responseId ? pending.get(responseId) : pending.size === 1 ? [...pending.values()][0] : undefined;
         if (!pair) continue;
-        if (!id) response.id = [...pending.entries()].find(([, value]) => value === pair)?.[0];
-        for (const [key, value] of pending) if (value === pair) pending.delete(key);
-        const ids = childIds(response.response);
-        if (!ids || ids.length !== pair.intents.length || new Set(ids).size !== ids.length) continue;
+        if (!responseId) response.id = [...pending.entries()].find(([, value]) => value === pair)?.[0];
+        for (const [pKey, pValue] of pending) if (pValue === pair) pending.delete(pKey);
+        const responseIds = childIds(response.response);
+        if (!responseIds || responseIds.length !== pair.intents.length || new Set(responseIds).size !== responseIds.length) continue;
         // Validate the entire result before binding; partial results cannot
         // shift one requested model onto a different child.
-        const targets = pair.intents.map((intent, index) => ({ intent, scope: `conversation:${ids[index]}` }));
+        const targets = pair.intents.map((intent, index) => ({ intent, scope: `conversation:${responseIds[index]}` }));
         for (const { intent, scope } of targets) if (intent.token) this.validateBinding(scope, intent.token);
         for (const { intent, scope } of targets) if (intent.token) this.bind(scope, intent.token);
       }

@@ -142,7 +142,7 @@ import { CloudCodeRouting } from './proxy/cloudCodeRouting';
 import {
   catalogModelSlug,
   catalogDisplayNames,
-  EFFORT_THINKING_LEVEL,
+  effortThinkingLevel,
   effortGroupConflicts,
   withEffortGroups,
   fallbackModelDisplayName,
@@ -158,7 +158,7 @@ import { runCustomModelRequest, getProxyMetrics, stopCustomRequests } from './pr
 import { readModelConfig, writeJsonAtomic } from './modelStore';
 import { getRequiredProxyPort, listenProxy } from './proxy/listen';
 import { subagentRouting, SubagentRoutingError } from './proxy/subagentRouting';
-import { resolveConfiguredSubagentModel } from './proxy/subagentModels';
+import { resolveConfiguredSubagentModel, enabledSubagentModelHints } from './proxy/subagentModels';
 import {
   authenticatedGoogleFileUrl,
   guardLoopbackRequest,
@@ -277,7 +277,7 @@ function customCloudCodeCatalog(upstream: unknown = {}): Record<string, unknown>
             displayName: labels.get(model.name),
             ...capabilities,
             recommended: true,
-            ...(model.effortGroup ? { thinkingLevel: EFFORT_THINKING_LEVEL[model.effortGroup.suffix] } : {}),
+            ...(model.effortGroup ? { thinkingLevel: effortThinkingLevel(model.effortGroup.suffix) } : {}),
             maxTokens: nativeCap.maxTokens,
             maxOutputTokens: cap.maxOutputTokens,
             tokenizerType: 'LLAMA_WITH_SPECIAL',
@@ -1631,6 +1631,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
             actualGeminiBody,
             (selector) => resolveConfiguredSubagentModel(customModels, selector)?.name,
             requestedCustomModel?.name,
+            enabledSubagentModelHints(customModels),
           );
           const matchedCustomModel = prepared.modelName
             ? resolveConfiguredSubagentModel(customModels, prepared.modelName)
@@ -1708,6 +1709,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
           geminiBody,
           (selector) => resolveConfiguredSubagentModel(customModels, selector)?.name,
           requestedCustomModel?.name,
+          enabledSubagentModelHints(customModels),
         );
         const matchedCustomModel = prepared.modelName
           ? resolveConfiguredSubagentModel(customModels, prepared.modelName)

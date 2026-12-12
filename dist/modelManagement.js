@@ -49,6 +49,49 @@ const generationProbe_1 = require("./generationProbe");
 const schemaValidator_1 = require("./schemaValidator");
 const apiKeyPool_1 = require("./proxy/apiKeyPool");
 const googleAccounts_1 = require("./googleAccounts");
+const modelCatalog_1 = require("./proxy/modelCatalog");
+const normalizeEffortSuffix = (value) => value.trim().toLowerCase();
+const isGroupableEffort = (value) => typeof value === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(normalizeEffortSuffix(value));
+function baseEffortDisplayName(model) {
+    const raw = model.displayName || model.externalModelName || model.name;
+    let cleaned = raw
+        .replace(/^models\//, '')
+        .replace(/\s*\((?:none|off|minimal|low|medium|high|xhigh|extra\s+high|max)\)\s*$/i, '')
+        .trim();
+    if (model.reasoningEffort) {
+        const escaped = [model.reasoningEffort, (0, modelCatalog_1.formatEffortLabel)(model.reasoningEffort)]
+            .map((item) => item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+            .join('|');
+        cleaned = cleaned.replace(new RegExp(`\\s*\\((?:${escaped})\\)\\s*$`, 'i'), '').trim();
+    }
+    return cleaned || model.externalModelName || model.name;
+}
+function effortGroupSlug(value) {
+    const slug = value
+        .replace(/^models\//, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+    return `${slug || 'model'}-effort`;
+}
+function pickConflictFreeGroupId(baseId, existing, makeCandidates) {
+    let candidate = baseId;
+    let suffix = 2;
+    while (true) {
+        const conflicts = (0, modelCatalog_1.effortGroupConflicts)([...existing, ...makeCandidates(candidate)]);
+        if (conflicts.length === 0)
+            return candidate;
+        candidate = `${baseId}-${suffix++}`;
+    }
+}
+function sameEffortTarget(a, b) {
+    return (a.provider === b.provider &&
+        a.apiUrl === b.apiUrl &&
+        a.externalModelName === b.externalModelName &&
+        (a.apiFormat || '') === (b.apiFormat || '') &&
+        Boolean(a.gateway) === Boolean(b.gateway) &&
+        (a.googleProject || '') === (b.googleProject || ''));
+}
 function checkedUrl(value) {
     const url = new URL(value);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
@@ -201,7 +244,7 @@ function parseModels(data, provider) {
         const providerLimits = Array.isArray(item.providers)
             ? item.providers.map((value) => positiveLimit(value?.context_length))
             : [];
-        const contextWindow = positiveLimit(item.contextWindow, item.context_window, item.context_length, item.context_size, item.inputTokenLimit, item.top_provider?.context_length, item.model_info?.context_window, providerLimits.length && providerLimits.every((value) => typeof value === 'number')
+        const contextWindow = positiveLimit(item.contextWindow, item.context_window, item.context_length, item.context_size, item.inputTokenLimit, item.top_provider?.context_length, item.model_info?.context_window, item.meta?.n_ctx, providerLimits.length && providerLimits.every((value) => typeof value === 'number')
             ? Math.min(...providerLimits)
             : undefined);
         const maxOutputTokens = positiveLimit(item.maxOutputTokens, item.max_output_tokens, item.max_completion_tokens, item.outputTokenLimit, item.top_provider?.max_completion_tokens);
@@ -214,7 +257,9 @@ function parseModels(data, provider) {
             ? item.supportsThinking
             : Array.isArray(item.supported_parameters)
                 ? item.supported_parameters.some((value) => value === 'reasoning' || value === 'reasoning_effort')
-                : undefined;
+                : Array.isArray(item.meta?.reasoning_effort)
+                    ? item.meta.reasoning_effort.some((value) => typeof value === 'string' && value !== 'off' && value !== 'none')
+                    : undefined;
         return {
             id: String(nativeWorkers ? item.name || '' : item.id || item.model || item.name || '').replace(/^models\//, ''),
             displayName: String(item.displayName || item.display_name || item.title || item.name || item.id || item.model || ''),
@@ -295,8 +340,86 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
     });
     function saveModel(model) {
         const previous = store.read().find((saved) => saved.name === (model.originalName || model.name));
-        store.save(model);
-        const current = store.read().find((saved) => saved.name === model.name);
+        let modelToSave = model;
+        let siblingsToGroup = [];
+        let newGroupId;
+        let newGroupDisplayName;
+        if (!model.effortGroup && isGroupableEffort(model.reasoningEffort)) {
+            const modelSuffix = normalizeEffortSuffix(model.reasoningEffort);
+            const existingList = store.list();
+            const others = existingList.filter((item) => item.name !== model.name && item.name !== model.originalName);
+            const siblings = others.filter((item) => sameEffortTarget(item, model) &&
+                isGroupableEffort(item.reasoningEffort) &&
+                normalizeEffortSuffix(item.reasoningEffort) !== modelSuffix);
+            const groupedSibling = siblings.find((item) => item.effortGroup);
+            if (groupedSibling?.effortGroup) {
+                const candidateGroup = {
+                    id: groupedSibling.effortGroup.id,
+                    displayName: groupedSibling.effortGroup.displayName,
+                    suffix: modelSuffix,
+                    label: (0, modelCatalog_1.formatEffortLabel)(modelSuffix),
+                };
+                const suffixTaken = others.some((item) => item.effortGroup?.id === candidateGroup.id && item.effortGroup.suffix === candidateGroup.suffix);
+                if (!suffixTaken &&
+                    (0, modelCatalog_1.effortGroupConflicts)([...others, { ...model, effortGroup: candidateGroup }])
+                        .length === 0) {
+                    modelToSave = { ...model, effortGroup: candidateGroup };
+                }
+            }
+            else if (siblings.length >= 1 &&
+                siblings.every((item) => !item.effortGroup) &&
+                new Set(siblings.map((item) => normalizeEffortSuffix(item.reasoningEffort))).size === siblings.length) {
+                newGroupDisplayName = baseEffortDisplayName(siblings[0]);
+                const nonSiblings = others.filter((item) => !siblings.includes(item));
+                const makeGroupEntries = (id) => [model, ...siblings].map((item) => {
+                    const suffix = normalizeEffortSuffix(item.reasoningEffort);
+                    return {
+                        ...item,
+                        effortGroup: {
+                            id,
+                            displayName: newGroupDisplayName,
+                            suffix,
+                            label: (0, modelCatalog_1.formatEffortLabel)(suffix),
+                        },
+                    };
+                });
+                newGroupId = pickConflictFreeGroupId(effortGroupSlug(model.externalModelName || model.name), nonSiblings, makeGroupEntries);
+                modelToSave = {
+                    ...model,
+                    effortGroup: {
+                        id: newGroupId,
+                        displayName: newGroupDisplayName,
+                        suffix: modelSuffix,
+                        label: (0, modelCatalog_1.formatEffortLabel)(modelSuffix),
+                    },
+                };
+                siblingsToGroup = siblings;
+            }
+        }
+        if (newGroupId && newGroupDisplayName) {
+            if (model.originalName && model.originalName !== model.name) {
+                const { effortGroup: _drop, ...plainRename } = modelToSave;
+                store.save(plainRename);
+            }
+            const siblingUpdates = siblingsToGroup.map((sibling) => {
+                const suffix = normalizeEffortSuffix(sibling.reasoningEffort);
+                return {
+                    ...sibling,
+                    effortGroup: {
+                        id: newGroupId,
+                        displayName: newGroupDisplayName,
+                        suffix,
+                        label: (0, modelCatalog_1.formatEffortLabel)(suffix),
+                    },
+                };
+            });
+            const { originalName: _orig, copyFrom: _copy, ...cleanModel } = modelToSave;
+            store.import([cleanModel, ...siblingUpdates]);
+        }
+        else {
+            store.save(modelToSave);
+        }
+        const current = store.read().find((saved) => saved.name === modelToSave.name);
         for (const account of Array.isArray(current?.googleAccounts) ? current.googleAccounts : []) {
             const old = (Array.isArray(previous?.googleAccounts) ? previous.googleAccounts : []).find((value) => value.id === account.id);
             if (!old)
@@ -750,8 +873,11 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                 throw new Error('Original model no longer exists');
             if (source.supportsThinking === false)
                 throw new Error('This model is configured without reasoning support');
-            const names = new Set(store.list().map((model) => model.name));
+            const existingModels = store.list();
+            const names = new Set(existingModels.map((model) => model.name));
             const format = (0, providers_1.resolveApiFormat)(source.provider, source.apiFormat);
+            const baseDisplayName = baseEffortDisplayName(source);
+            const baseId = effortGroupSlug(source.externalModelName || source.name);
             const copies = ['low', 'medium', 'high'].map((effort, index) => {
                 let target = `${name}-${effort}`;
                 let suffix = 2;
@@ -762,7 +888,7 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                     ...source,
                     name: target,
                     copyFrom: name,
-                    displayName: `${source.displayName || source.externalModelName || source.name} (${effort})`,
+                    displayName: `${baseDisplayName} (${(0, modelCatalog_1.formatEffortLabel)(effort)})`,
                     reasoningEffort: effort,
                 };
                 if (format !== 'openai') {
@@ -772,11 +898,27 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                     if (source.contextWindow && Number(source.contextWindow) <= Number(copy.maxOutputTokens))
                         throw new Error('The configured context window is too small for these thinking budgets. Adjust the model limits first.');
                 }
+                return copy;
+            });
+            const groupId = pickConflictFreeGroupId(baseId, existingModels, (id) => copies.map((c) => {
+                const suffix = normalizeEffortSuffix(c.reasoningEffort);
+                return {
+                    ...c,
+                    effortGroup: {
+                        id,
+                        displayName: baseDisplayName,
+                        suffix,
+                        label: (0, modelCatalog_1.formatEffortLabel)(suffix),
+                    },
+                };
+            }));
+            for (const copy of copies) {
+                const suffix = normalizeEffortSuffix(copy.reasoningEffort);
+                copy.effortGroup = { id: groupId, displayName: baseDisplayName, suffix, label: (0, modelCatalog_1.formatEffortLabel)(suffix) };
                 const validation = (0, schemaValidator_1.validateCustomModel)(copy);
                 if (!validation.valid)
                     throw new Error(validation.error);
-                return copy;
-            });
+            }
             for (const copy of copies)
                 store.save(copy);
             return { success: true, count: copies.length };

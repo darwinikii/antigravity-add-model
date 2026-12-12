@@ -1754,4 +1754,30 @@ describe('Google fleet and native picker search', () => {
     expect(box.textContent).toContain(`3 req · ${(500).toLocaleString()} tok`);
     expect(box.querySelector('button')).toBeNull();
   });
+
+  it('preserves and updates effortGroup when editing a grouped model and clears it when effort is removed', async () => {
+    const grouped = {
+      ...model,
+      name: 'models/qwen-low',
+      displayName: 'Qwen (Low)',
+      reasoningEffort: 'low',
+      effortGroup: { id: 'qwen', displayName: 'Qwen', suffix: 'low' as const, label: 'Low' },
+    };
+    let savedModel: Record<string, unknown> | undefined;
+    const f = await fixture(undefined, [grouped]);
+    f.handlers['storage:save-custom-model'] = (payload) => {
+      savedModel = payload as Record<string, unknown>;
+      return { success: true };
+    };
+
+    await f.click('Edit');
+    f.input('agy-reasoning-effort', 'max');
+    await f.click('Save model');
+    expect(savedModel?.effortGroup).toEqual({ id: 'qwen', displayName: 'Qwen', suffix: 'max', label: 'Max' });
+
+    await f.click('Edit');
+    f.input('agy-reasoning-effort', '');
+    await f.click('Save model');
+    expect(savedModel?.effortGroup).toBeUndefined();
+  });
 });

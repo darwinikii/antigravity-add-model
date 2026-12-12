@@ -6,10 +6,41 @@ export interface EffortGroup {
   id: string;
   /** Row label in the picker. */
   displayName: string;
-  suffix: 'low' | 'medium' | 'high' | 'xhigh';
+  suffix: string;
   label: string;
 }
-export const EFFORT_THINKING_LEVEL: Record<EffortGroup['suffix'], number> = { low: 1, medium: 2, high: 3, xhigh: 100 };
+const KNOWN_EFFORT_LABELS: Record<string, string> = {
+  none: 'None',
+  off: 'Off',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra High',
+  max: 'Max',
+};
+export function formatEffortLabel(suffix: string): string {
+  const normalized = suffix.trim().toLowerCase();
+  if (KNOWN_EFFORT_LABELS[normalized]) return KNOWN_EFFORT_LABELS[normalized];
+  return normalized
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ') || suffix;
+}
+export const EFFORT_THINKING_LEVEL: Record<string, number> = {
+  none: 0,
+  off: 0,
+  minimal: 1,
+  low: 1,
+  medium: 2,
+  high: 3,
+  xhigh: 100,
+  max: 100,
+};
+export function effortThinkingLevel(suffix: string): number {
+  return EFFORT_THINKING_LEVEL[suffix.trim().toLowerCase()] ?? 2;
+}
 export interface CatalogIdentity {
   name: string;
   externalModelName?: string;
@@ -268,9 +299,17 @@ export function withEffortGroups(catalog: Record<string, unknown>, models: Catal
     const entry = (groups[effortGroupKey(group)] ??= { displayName: group.displayName, supportedThinkingLevels: [] });
     entry.supportedThinkingLevels.push({ thinkingSuffix: group.suffix, thinkingDisplayName: group.label });
   }
-  const order = Object.keys(EFFORT_THINKING_LEVEL);
-  for (const entry of Object.values(groups))
-    entry.supportedThinkingLevels.sort((a, b) => order.indexOf(a.thinkingSuffix) - order.indexOf(b.thinkingSuffix));
+  const order = ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+  for (const entry of Object.values(groups)) {
+    entry.supportedThinkingLevels.sort((a, b) => {
+      const ia = order.indexOf(a.thinkingSuffix);
+      const ib = order.indexOf(b.thinkingSuffix);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.thinkingSuffix.localeCompare(b.thinkingSuffix);
+    });
+  }
   if (!Object.keys(groups).length) return catalog;
   const existing = catalog.groupedModels && typeof catalog.groupedModels === 'object' ? catalog.groupedModels : {};
   return { ...catalog, groupedModels: { ...existing, ...groups } };

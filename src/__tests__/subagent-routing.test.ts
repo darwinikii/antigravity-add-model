@@ -745,4 +745,143 @@ describe('subagent routing at the common Gemini boundary', () => {
       expect(bridge.prepareRequest(child(prompt(rewritten)), resolve, 'custom-b').modelName).toBe('custom-c');
     });
   });
+
+  describe('prepareRequest with availableModels lists configured custom models in invoke_subagent description', () => {
+    const availableModels = [
+      { name: 'models/custom-a', displayName: 'Custom A' },
+      { name: 'models/custom-b', displayName: 'Custom B' },
+    ] as const;
+
+    it('includes configured custom models in Model parameter description', () => {
+      const bridge = new SubagentRoutingBridge();
+      const body: GeminiBody = {
+        ...parent(),
+        tools: [
+          {
+            functionDeclarations: [
+              {
+                name: 'invoke_subagent',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    Model: { type: 'string', enum: ['inherit', 'pro'] },
+                    Prompt: { type: 'string' },
+                  },
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const prepared = bridge.prepareRequest(body, resolve, undefined, availableModels).body;
+      const tools = prepared.tools as { functionDeclarations: { parameters?: { properties: { Model?: { description?: string } } } }[] }[];
+      const modelDesc = tools[0].functionDeclarations[0].parameters?.properties?.Model?.description;
+      expect(modelDesc).toContain('exact saved name');
+      expect(modelDesc).toContain('Configured custom models:');
+      expect(modelDesc).toContain('"models/custom-a" (Custom A)');
+      expect(modelDesc).toContain('"models/custom-b" (Custom B)');
+    });
+
+    it('repeated prepareRequest calls are idempotent (do not duplicate the list)', () => {
+      const bridge = new SubagentRoutingBridge();
+      const body: GeminiBody = {
+        ...parent(),
+        tools: [
+          {
+            functionDeclarations: [
+              {
+                name: 'invoke_subagent',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    Model: { type: 'string', enum: ['inherit', 'pro'] },
+                    Prompt: { type: 'string' },
+                  },
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const first = bridge.prepareRequest(body, resolve, undefined, availableModels).body;
+      const second = bridge.prepareRequest(first, resolve, undefined, availableModels).body;
+      const tools1 = first.tools as { functionDeclarations: { parameters?: { properties: { Model?: { description?: string } } } }[] }[];
+      const tools2 = second.tools as { functionDeclarations: { parameters?: { properties: { Model?: { description?: string } } } }[] }[];
+      const desc1 = tools1[0].functionDeclarations[0].parameters?.properties?.Model?.description;
+      const desc2 = tools2[0].functionDeclarations[0].parameters?.properties?.Model?.description;
+      expect(desc1).toBe(desc2);
+      // Ensure the list appears only once
+      const count = (desc1?.match(/Configured custom models:/g) || []).length;
+      expect(count).toBe(1);
+    });
+
+    it('omits displayName when it equals name or name without models/ prefix', () => {
+      const modelsWithRedundantDisplay = [
+        { name: 'models/custom-a', displayName: 'models/custom-a' },
+        { name: 'models/custom-b', displayName: 'custom-b' },
+        { name: 'models/custom-c', displayName: 'Custom C' },
+      ] as const;
+      const bridge = new SubagentRoutingBridge();
+      const body: GeminiBody = {
+        ...parent(),
+        tools: [
+          {
+            functionDeclarations: [
+              {
+                name: 'invoke_subagent',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    Model: { type: 'string' },
+                    Prompt: { type: 'string' },
+                  },
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const prepared = bridge.prepareRequest(body, resolve, undefined, modelsWithRedundantDisplay).body;
+      const tools = prepared.tools as { functionDeclarations: { parameters?: { properties: { Model?: { description?: string } } } }[] }[];
+      const modelDesc = tools[0].functionDeclarations[0].parameters?.properties?.Model?.description;
+      expect(modelDesc).toContain('"models/custom-a"');
+      expect(modelDesc).not.toContain('(models/custom-a)');
+      expect(modelDesc).toContain('"models/custom-b"');
+      expect(modelDesc).not.toContain('(custom-b)');
+      expect(modelDesc).toContain('"models/custom-c" (Custom C)');
+    });
+
+    it('sanitizes control characters in name and displayName', () => {
+      const modelsWithControlChars = [
+        { name: 'models/custom-\x00a', displayName: 'Custom \x1fA' },
+        { name: 'models/custom-b', displayName: 'Custom B' },
+      ] as const;
+      const bridge = new SubagentRoutingBridge();
+      const body: GeminiBody = {
+        ...parent(),
+        tools: [
+          {
+            functionDeclarations: [
+              {
+                name: 'invoke_subagent',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    Model: { type: 'string' },
+                    Prompt: { type: 'string' },
+                  },
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const prepared = bridge.prepareRequest(body, resolve, undefined, modelsWithControlChars).body;
+      const tools = prepared.tools as { functionDeclarations: { parameters?: { properties: { Model?: { description?: string } } } }[] }[];
+      const modelDesc = tools[0].functionDeclarations[0].parameters?.properties?.Model?.description;
+      expect(modelDesc).toContain('"models/custom-a" (Custom A)');
+      expect(modelDesc).not.toContain('\x00');
+      expect(modelDesc).not.toContain('\x1f');
+    });
+  });
 });

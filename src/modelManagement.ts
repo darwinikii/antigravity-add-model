@@ -33,6 +33,7 @@ import {
   configureGoogleAccountPersistence,
   resetGoogleAccountState,
 } from './googleAccounts';
+import { effortGroupConflicts, formatEffortLabel, type CatalogIdentity, type EffortGroup } from './proxy/modelCatalog';
 
 export interface ProbeParams {
   name?: string;
@@ -60,6 +61,57 @@ export interface DiscoveredModel {
   maxOutputTokens?: number;
   supportsVision?: boolean;
   supportsThinking?: boolean;
+}
+
+const normalizeEffortSuffix = (value: string): string => value.trim().toLowerCase();
+const isGroupableEffort = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(normalizeEffortSuffix(value));
+
+function baseEffortDisplayName(
+  model: Pick<ModelEntry, 'displayName' | 'externalModelName' | 'name'> & { reasoningEffort?: string },
+): string {
+  const raw = model.displayName || model.externalModelName || model.name;
+  let cleaned = raw
+    .replace(/^models\//, '')
+    .replace(/\s*\((?:none|off|minimal|low|medium|high|xhigh|extra\s+high|max)\)\s*$/i, '')
+    .trim();
+  if (model.reasoningEffort) {
+    const escaped = [model.reasoningEffort, formatEffortLabel(model.reasoningEffort)]
+      .map((item) => item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('|');
+    cleaned = cleaned.replace(new RegExp(`\\s*\\((?:${escaped})\\)\\s*$`, 'i'), '').trim();
+  }
+  return cleaned || model.externalModelName || model.name;
+}
+
+function effortGroupSlug(value: string): string {
+  const slug = value
+    .replace(/^models\//, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `${slug || 'model'}-effort`;
+}
+
+function pickConflictFreeGroupId(baseId: string, existing: ModelEntry[], makeCandidates: (id: string) => ModelEntry[]): string {
+  let candidate = baseId;
+  let suffix = 2;
+  while (true) {
+    const conflicts = effortGroupConflicts([...existing, ...makeCandidates(candidate)] as unknown as CatalogIdentity[]);
+    if (conflicts.length === 0) return candidate;
+    candidate = `${baseId}-${suffix++}`;
+  }
+}
+
+function sameEffortTarget(a: ModelEntry, b: ModelEntry): boolean {
+  return (
+    a.provider === b.provider &&
+    a.apiUrl === b.apiUrl &&
+    a.externalModelName === b.externalModelName &&
+    (a.apiFormat || '') === (b.apiFormat || '') &&
+    Boolean(a.gateway) === Boolean(b.gateway) &&
+    (a.googleProject || '') === (b.googleProject || '')
+  );
 }
 
 export function checkedUrl(value: string): URL {
@@ -238,6 +290,7 @@ function parseModels(data: unknown, provider?: string): DiscoveredModel[] {
         item.inputTokenLimit,
         item.top_provider?.context_length,
         item.model_info?.context_window,
+        item.meta?.n_ctx,
         providerLimits.length && providerLimits.every((value: unknown) => typeof value === 'number')
           ? Math.min(...providerLimits)
           : undefined,
@@ -260,7 +313,9 @@ function parseModels(data: unknown, provider?: string): DiscoveredModel[] {
           ? item.supportsThinking
           : Array.isArray(item.supported_parameters)
             ? item.supported_parameters.some((value: unknown) => value === 'reasoning' || value === 'reasoning_effort')
-            : undefined;
+            : Array.isArray(item.meta?.reasoning_effort)
+              ? item.meta.reasoning_effort.some((value: unknown) => typeof value === 'string' && value !== 'off' && value !== 'none')
+              : undefined;
       return {
         id: String(nativeWorkers ? item.name || '' : item.id || item.model || item.name || '').replace(/^models\//, ''),
         displayName: String(
@@ -365,8 +420,100 @@ export function createModelManager(
   });
   function saveModel(model: ModelEntry) {
     const previous = store.read().find((saved) => saved.name === (model.originalName || model.name));
-    store.save(model);
-    const current = store.read().find((saved) => saved.name === model.name);
+    let modelToSave = model;
+    let siblingsToGroup: ModelEntry[] = [];
+    let newGroupId: string | undefined;
+    let newGroupDisplayName: string | undefined;
+
+    if (!model.effortGroup && isGroupableEffort(model.reasoningEffort)) {
+      const modelSuffix = normalizeEffortSuffix(model.reasoningEffort);
+      const existingList = store.list();
+      const others = existingList.filter((item) => item.name !== model.name && item.name !== model.originalName);
+      const siblings = others.filter(
+        (item) =>
+          sameEffortTarget(item, model) &&
+          isGroupableEffort(item.reasoningEffort) &&
+          normalizeEffortSuffix(item.reasoningEffort) !== modelSuffix,
+      );
+      const groupedSibling = siblings.find((item) => item.effortGroup);
+      if (groupedSibling?.effortGroup) {
+        const candidateGroup: EffortGroup = {
+          id: groupedSibling.effortGroup.id,
+          displayName: groupedSibling.effortGroup.displayName,
+          suffix: modelSuffix,
+          label: formatEffortLabel(modelSuffix),
+        };
+        const suffixTaken = others.some(
+          (item) => item.effortGroup?.id === candidateGroup.id && item.effortGroup.suffix === candidateGroup.suffix,
+        );
+        if (
+          !suffixTaken &&
+          effortGroupConflicts([...others, { ...model, effortGroup: candidateGroup }] as unknown as CatalogIdentity[])
+            .length === 0
+        ) {
+          modelToSave = { ...model, effortGroup: candidateGroup };
+        }
+      } else if (
+        siblings.length >= 1 &&
+        siblings.every((item) => !item.effortGroup) &&
+        new Set(siblings.map((item) => normalizeEffortSuffix(item.reasoningEffort as string))).size === siblings.length
+      ) {
+        newGroupDisplayName = baseEffortDisplayName(siblings[0]);
+        const nonSiblings = others.filter((item) => !siblings.includes(item));
+        const makeGroupEntries = (id: string) =>
+          [model, ...siblings].map((item) => {
+            const suffix = normalizeEffortSuffix(item.reasoningEffort as string);
+            return {
+              ...item,
+              effortGroup: {
+                id,
+                displayName: newGroupDisplayName!,
+                suffix,
+                label: formatEffortLabel(suffix),
+              },
+            };
+          });
+        newGroupId = pickConflictFreeGroupId(
+          effortGroupSlug(model.externalModelName || model.name),
+          nonSiblings,
+          makeGroupEntries,
+        );
+        modelToSave = {
+          ...model,
+          effortGroup: {
+            id: newGroupId,
+            displayName: newGroupDisplayName,
+            suffix: modelSuffix,
+            label: formatEffortLabel(modelSuffix),
+          },
+        };
+        siblingsToGroup = siblings;
+      }
+    }
+
+    if (newGroupId && newGroupDisplayName) {
+      if (model.originalName && model.originalName !== model.name) {
+        const { effortGroup: _drop, ...plainRename } = modelToSave;
+        store.save(plainRename);
+      }
+      const siblingUpdates = siblingsToGroup.map((sibling) => {
+        const suffix = normalizeEffortSuffix(sibling.reasoningEffort as string);
+        return {
+          ...sibling,
+          effortGroup: {
+            id: newGroupId!,
+            displayName: newGroupDisplayName!,
+            suffix,
+            label: formatEffortLabel(suffix),
+          },
+        };
+      });
+      const { originalName: _orig, copyFrom: _copy, ...cleanModel } = modelToSave;
+      store.import([cleanModel, ...siblingUpdates]);
+    } else {
+      store.save(modelToSave);
+    }
+    const current = store.read().find((saved) => saved.name === modelToSave.name);
     for (const account of Array.isArray(current?.googleAccounts) ? current.googleAccounts as GoogleAccount[] : []) {
       const old = (Array.isArray(previous?.googleAccounts) ? previous.googleAccounts as GoogleAccount[] : []).find((value) => value.id === account.id);
       if (!old) continue;
@@ -828,8 +975,11 @@ export function createModelManager(
       const source = store.list().find((model) => model.name === name);
       if (!source) throw new Error('Original model no longer exists');
       if (source.supportsThinking === false) throw new Error('This model is configured without reasoning support');
-      const names = new Set(store.list().map((model) => model.name));
+      const existingModels = store.list();
+      const names = new Set(existingModels.map((model) => model.name));
       const format = resolveApiFormat(source.provider, source.apiFormat as ProbeParams['apiFormat']);
+      const baseDisplayName = baseEffortDisplayName(source);
+      const baseId = effortGroupSlug(source.externalModelName || source.name);
       const copies = (['low', 'medium', 'high'] as const).map((effort, index) => {
         let target = `${name}-${effort}`;
         let suffix = 2;
@@ -839,7 +989,7 @@ export function createModelManager(
           ...source,
           name: target,
           copyFrom: name,
-          displayName: `${source.displayName || source.externalModelName || source.name} (${effort})`,
+          displayName: `${baseDisplayName} (${formatEffortLabel(effort)})`,
           reasoningEffort: effort,
         };
         if (format !== 'openai') {
@@ -851,10 +1001,28 @@ export function createModelManager(
               'The configured context window is too small for these thinking budgets. Adjust the model limits first.',
             );
         }
-        const validation = validateCustomModel(copy);
-        if (!validation.valid) throw new Error(validation.error);
         return copy;
       });
+      const groupId = pickConflictFreeGroupId(baseId, existingModels, (id) =>
+        copies.map((c) => {
+          const suffix = normalizeEffortSuffix(c.reasoningEffort as string);
+          return {
+            ...c,
+            effortGroup: {
+              id,
+              displayName: baseDisplayName,
+              suffix,
+              label: formatEffortLabel(suffix),
+            },
+          };
+        }),
+      );
+      for (const copy of copies) {
+        const suffix = normalizeEffortSuffix(copy.reasoningEffort as string);
+        copy.effortGroup = { id: groupId, displayName: baseDisplayName, suffix, label: formatEffortLabel(suffix) };
+        const validation = validateCustomModel(copy);
+        if (!validation.valid) throw new Error(validation.error);
+      }
       for (const copy of copies) store.save(copy);
       return { success: true, count: copies.length };
     },

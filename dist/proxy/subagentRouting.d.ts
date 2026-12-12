@@ -1,4 +1,5 @@
 import type { GeminiBody } from './requestOptions';
+import type { SubagentModelHint } from './subagentModels';
 export type SubagentModelResolver = (selector: string) => string | undefined;
 export declare class SubagentRoutingError extends Error {
     readonly status: number;
@@ -40,7 +41,12 @@ export declare class SubagentRoutingBridge {
     private requireBoundModel;
     private validateBinding;
     private bind;
-    prepareRequest(body: GeminiBody, resolve: SubagentModelResolver, requestModelName?: string): {
+    /**
+     * Build a description string for the invoke_subagent Model parameter that lists
+     * configured custom models. Idempotent: calling multiple times does not duplicate.
+     */
+    static buildModelDescription(availableModels?: readonly SubagentModelHint[]): string;
+    prepareRequest(body: GeminiBody, resolve: SubagentModelResolver, requestModelName?: string, availableModels?: readonly SubagentModelHint[]): {
         body: GeminiBody;
         context: SubagentRoutingContext;
         modelName?: string;

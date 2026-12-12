@@ -146,12 +146,52 @@ describe('model storage and compatibility', () => {
       `${entry.name}-high`,
     ]);
     expect(saved.slice(2).map((model) => model.reasoningEffort)).toEqual(['low', 'medium', 'high']);
+    expect(saved.slice(2).map((model) => model.effortGroup)).toEqual([
+      { id: 'test-effort', displayName: 'Reasoner', suffix: 'low', label: 'Low' },
+      { id: 'test-effort', displayName: 'Reasoner', suffix: 'medium', label: 'Medium' },
+      { id: 'test-effort', displayName: 'Reasoner', suffix: 'high', label: 'High' },
+    ]);
     for (const model of saved.slice(2)) {
       expect(model.apiKey).toBe(original.apiKey);
       expect(model.customHeaders).toEqual(original.customHeaders);
       expect(model.externalModelName).toBe(entry.externalModelName);
     }
     expect(JSON.stringify(manager.store.list())).not.toContain('private-');
+  });
+
+  it('automatically groups manually saved effort variants and preserves secrets', () => {
+    const { manager } = setup();
+    const qwenBase = { ...entry, externalModelName: 'qwen-35b' };
+    manager.saveModel({ ...qwenBase, name: 'models/qwen-low', displayName: 'Qwen (Low)', reasoningEffort: 'low' });
+    expect(manager.store.read()[0].effortGroup).toBeUndefined();
+
+    manager.saveModel({ ...qwenBase, name: 'models/qwen-high', displayName: 'Qwen (High)', reasoningEffort: 'high' });
+    const afterTwo = manager.store.read();
+    expect(afterTwo.map((m) => m.effortGroup)).toEqual([
+      { id: 'qwen-35b-effort', displayName: 'Qwen', suffix: 'low', label: 'Low' },
+      { id: 'qwen-35b-effort', displayName: 'Qwen', suffix: 'high', label: 'High' },
+    ]);
+    expect(afterTwo[0].apiKey).toBe(afterTwo[1].apiKey);
+    expect(afterTwo[0].customHeaders).toEqual(afterTwo[1].customHeaders);
+
+    manager.saveModel({ ...qwenBase, name: 'models/qwen-xhigh', displayName: 'Qwen (Extra High)', reasoningEffort: 'xhigh' });
+    expect(manager.store.read()[2].effortGroup).toEqual({
+      id: 'qwen-35b-effort',
+      displayName: 'Qwen',
+      suffix: 'xhigh',
+      label: 'Extra High',
+    });
+
+    manager.saveModel({ ...qwenBase, name: 'models/qwen-max', displayName: 'Qwen (Max)', reasoningEffort: 'max' });
+    expect(manager.store.read()[3].effortGroup).toEqual({
+      id: 'qwen-35b-effort',
+      displayName: 'Qwen',
+      suffix: 'max',
+      label: 'Max',
+    });
+
+    manager.saveModel({ ...qwenBase, name: 'models/qwen-high-dup', displayName: 'Qwen (High 2)', reasoningEffort: 'high' });
+    expect(manager.store.read()[4].effortGroup).toBeUndefined();
   });
 
   it('creates valid Anthropic thinking budgets and rejects unsupported or too-small configurations before writing', () => {
@@ -1451,6 +1491,32 @@ describe('provider discovery and saved credentials', () => {
     expect(found.models[3]).toMatchObject({ contextWindow: 16384, maxOutputTokens: 4096 });
     expect(found.models[4]).toMatchObject({ contextWindow: 131072, maxOutputTokens: 8192 });
     expect(found.models[5]).not.toHaveProperty('contextWindow');
+  });
+
+  it('resolves contextWindow and supportsThinking from meta.n_ctx and meta.reasoning_effort', async () => {
+    const url = await server((_req, res) =>
+      res.end(
+        JSON.stringify({
+          data: [
+            {
+              id: 'model-with-thinking',
+              name: 'Model with thinking',
+              meta: { n_ctx: 131072, reasoning_effort: ['off', 'low', 'high', 'xhigh'] },
+            },
+            {
+              id: 'model-without-thinking',
+              name: 'Model without thinking',
+              meta: { n_ctx: 8192, reasoning_effort: ['off'] },
+            },
+          ],
+        }),
+      ),
+    );
+    const { manager } = setup();
+    const found = await manager.discoverModels({ provider: 'custom', apiUrl: `${url}/v1` });
+    expect(found.models).toHaveLength(2);
+    expect(found.models[0]).toMatchObject({ id: 'model-with-thinking', contextWindow: 131072, supportsThinking: true });
+    expect(found.models[1]).toMatchObject({ id: 'model-without-thinking', contextWindow: 8192, supportsThinking: false });
   });
 
   it('probes saved masked credentials and verifies the chosen model without generating', async () => {

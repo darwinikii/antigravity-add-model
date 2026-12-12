@@ -4,10 +4,12 @@ export interface EffortGroup {
     id: string;
     /** Row label in the picker. */
     displayName: string;
-    suffix: 'low' | 'medium' | 'high' | 'xhigh';
+    suffix: string;
     label: string;
 }
-export declare const EFFORT_THINKING_LEVEL: Record<EffortGroup['suffix'], number>;
+export declare function formatEffortLabel(suffix: string): string;
+export declare const EFFORT_THINKING_LEVEL: Record<string, number>;
+export declare function effortThinkingLevel(suffix: string): number;
 export interface CatalogIdentity {
     name: string;
     externalModelName?: string;

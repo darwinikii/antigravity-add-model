@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { validateCustomModel } from './schemaValidator';
-import { effortGroupConflicts, type CatalogIdentity } from './proxy/modelCatalog';
+import { effortGroupConflicts, type CatalogIdentity, type EffortGroup } from './proxy/modelCatalog';
 
 export interface ModelEntry {
   name: string;
@@ -18,6 +18,7 @@ export interface ModelEntry {
   nativeRoles?: ('orchestrator' | 'executor')[];
   encrypted?: boolean;
   encryptedApiKeys?: boolean;
+  effortGroup?: EffortGroup;
   [key: string]: unknown;
 }
 

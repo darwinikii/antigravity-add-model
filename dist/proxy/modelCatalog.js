@@ -1,6 +1,8 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.effortEntryId = exports.effortGroupKey = exports.EFFORT_THINKING_LEVEL = void 0;
+exports.formatEffortLabel = formatEffortLabel;
+exports.effortThinkingLevel = effortThinkingLevel;
 exports.legacyModelSlug = legacyModelSlug;
 exports.localModelSlug = localModelSlug;
 exports.catalogModelSlug = catalogModelSlug;
@@ -12,7 +14,39 @@ exports.mergeOrchestratorModelRoles = mergeOrchestratorModelRoles;
 exports.mergeCloudCodeCatalog = mergeCloudCodeCatalog;
 exports.withEffortGroups = withEffortGroups;
 const node_crypto_1 = require("node:crypto");
-exports.EFFORT_THINKING_LEVEL = { low: 1, medium: 2, high: 3, xhigh: 100 };
+const KNOWN_EFFORT_LABELS = {
+    none: 'None',
+    off: 'Off',
+    minimal: 'Minimal',
+    low: 'Low',
+    medium: 'Medium',
+    high: 'High',
+    xhigh: 'Extra High',
+    max: 'Max',
+};
+function formatEffortLabel(suffix) {
+    const normalized = suffix.trim().toLowerCase();
+    if (KNOWN_EFFORT_LABELS[normalized])
+        return KNOWN_EFFORT_LABELS[normalized];
+    return normalized
+        .split(/[-_\s]+/)
+        .filter(Boolean)
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+        .join(' ') || suffix;
+}
+exports.EFFORT_THINKING_LEVEL = {
+    none: 0,
+    off: 0,
+    minimal: 1,
+    low: 1,
+    medium: 2,
+    high: 3,
+    xhigh: 100,
+    max: 100,
+};
+function effortThinkingLevel(suffix) {
+    return exports.EFFORT_THINKING_LEVEL[suffix.trim().toLowerCase()] ?? 2;
+}
 const slugPart = (value) => value
     .replace(/^models\//, '')
     .replace(/[^a-zA-Z0-9]+/g, '-')
@@ -254,9 +288,20 @@ function withEffortGroups(catalog, models) {
         const entry = (groups[_a = (0, exports.effortGroupKey)(group)] ?? (groups[_a] = { displayName: group.displayName, supportedThinkingLevels: [] }));
         entry.supportedThinkingLevels.push({ thinkingSuffix: group.suffix, thinkingDisplayName: group.label });
     }
-    const order = Object.keys(exports.EFFORT_THINKING_LEVEL);
-    for (const entry of Object.values(groups))
-        entry.supportedThinkingLevels.sort((a, b) => order.indexOf(a.thinkingSuffix) - order.indexOf(b.thinkingSuffix));
+    const order = ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+    for (const entry of Object.values(groups)) {
+        entry.supportedThinkingLevels.sort((a, b) => {
+            const ia = order.indexOf(a.thinkingSuffix);
+            const ib = order.indexOf(b.thinkingSuffix);
+            if (ia !== -1 && ib !== -1)
+                return ia - ib;
+            if (ia !== -1)
+                return -1;
+            if (ib !== -1)
+                return 1;
+            return a.thinkingSuffix.localeCompare(b.thinkingSuffix);
+        });
+    }
     if (!Object.keys(groups).length)
         return catalog;
     const existing = catalog.groupedModels && typeof catalog.groupedModels === 'object' ? catalog.groupedModels : {};
