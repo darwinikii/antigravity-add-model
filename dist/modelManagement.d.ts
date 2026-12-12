@@ -90,11 +90,11 @@ export declare function createModelManager(directory: string, codec: SecretCodec
             }[];
         }[];
     }>;
-    createEffortVariants(name: string, efforts?: readonly string[]): {
+    createEffortVariants: (name: string, efforts?: readonly string[]) => {
         success: boolean;
         count: number;
     };
-    createEffortVariantsFromApi(name: string): Promise<{
+    createEffortVariantsFromApi: (name: string) => Promise<{
         success: boolean;
         count: number;
     } | {

@@ -984,116 +984,118 @@ export function createModelManager(
 
     return { success: true, providers };
   }
+  function createEffortVariants(name: string, efforts?: readonly string[]) {
+    const source = store.list().find((model) => model.name === name);
+    if (!source) throw new Error('Original model no longer exists');
+    if (source.supportsThinking === false) throw new Error('This model is configured without reasoning support');
+    const requested = Array.isArray(efforts)
+      ? [...new Set(efforts.filter((value): value is string => typeof value === 'string').map(normalizeEffortSuffix).filter(isGroupableEffort))]
+      : [];
+    const resolvedEfforts = requested.length ? requested : (['low', 'medium', 'high'] as const);
+    const existingModels = store.list();
+    const names = new Set(existingModels.map((model) => model.name));
+    const format = resolveApiFormat(source.provider, source.apiFormat as ProbeParams['apiFormat']);
+    const baseDisplayName = baseEffortDisplayName(source);
+    const baseId = effortGroupSlug(source.externalModelName || source.name);
+    const effortBudgets: Record<string, number> = {
+      none: 0,
+      off: 0,
+      minimal: 1024,
+      low: 1024,
+      medium: 4096,
+      high: 8192,
+      xhigh: 16384,
+      max: 16384,
+    };
+    const copies = resolvedEfforts.map((effort) => {
+      let target = `${name}-${effort}`;
+      let suffix = 2;
+      while (names.has(target)) target = `${name}-${effort}-${suffix++}`;
+      names.add(target);
+      const copy: ModelEntry = {
+        ...source,
+        name: target,
+        copyFrom: name,
+        displayName: `${baseDisplayName} (${formatEffortLabel(effort)})`,
+        reasoningEffort: effort,
+      };
+      if (format !== 'openai') {
+        const budget = effortBudgets[effort] ?? 4096;
+        copy.thinkingBudget = budget;
+        if (budget > 0) {
+          copy.maxOutputTokens = Math.max(Number(source.maxOutputTokens) || 16384, budget + 1024);
+          if (source.contextWindow && Number(source.contextWindow) <= Number(copy.maxOutputTokens))
+            throw new Error(
+              'The configured context window is too small for these thinking budgets. Adjust the model limits first.',
+            );
+        }
+      }
+      return copy;
+    });
+    const groupId = pickConflictFreeGroupId(baseId, existingModels, (id) =>
+      copies.map((c) => {
+        const suffix = normalizeEffortSuffix(c.reasoningEffort as string);
+        return {
+          ...c,
+          effortGroup: {
+            id,
+            displayName: baseDisplayName,
+            suffix,
+            label: formatEffortLabel(suffix),
+          },
+        };
+      }),
+    );
+    for (const copy of copies) {
+      const suffix = normalizeEffortSuffix(copy.reasoningEffort as string);
+      copy.effortGroup = { id: groupId, displayName: baseDisplayName, suffix, label: formatEffortLabel(suffix) };
+      const validation = validateCustomModel(copy);
+      if (!validation.valid) throw new Error(validation.error);
+    }
+    for (const copy of copies) store.save(copy);
+    return { success: true, count: copies.length };
+  }
+  async function createEffortVariantsFromApi(name: string) {
+    const source = store.list().find((model) => model.name === name);
+    if (!source || source.supportsThinking === false) return createEffortVariants(name);
+    let discoveredEfforts: string[] | undefined;
+    try {
+      const found = await discoverModels({
+        name: source.name,
+        provider: source.provider,
+        apiUrl: source.apiUrl,
+        apiKey: source.apiKey,
+        apiKeys: source.apiKeys as string[] | undefined,
+        apiFormat: source.apiFormat as ProbeParams['apiFormat'],
+        externalModelName: source.externalModelName,
+        allowUnauthorized: source.allowUnauthorized as boolean | undefined,
+        customHeaders: source.customHeaders as Record<string, string> | undefined,
+        googleAccounts: source.googleAccounts as GoogleAccount[] | undefined,
+        googleProject: source.googleProject as string | undefined,
+        googlePool: source.googlePool as GooglePoolOptions | undefined,
+      });
+      const ext = String(source.externalModelName || '');
+      const strippedName = source.name.replace(/^models\//, '');
+      const discovered = found.models as DiscoveredModel[];
+      const matched =
+        discovered.find((m) => m.id === ext) ||
+        discovered.find((m) => m.id.toLowerCase() === ext.toLowerCase()) ||
+        discovered.find((m) => m.id === strippedName);
+      if (matched?.reasoningEfforts?.length) discoveredEfforts = matched.reasoningEfforts;
+    } catch {
+      /* Fall back to default low/medium/high variants when API discovery is unavailable. */
+    }
+    const result = createEffortVariants(name, discoveredEfforts);
+    return { ...result, efforts: discoveredEfforts ?? ['low', 'medium', 'high'] };
+  }
   return {
     store,
     saveModel,
     presets: () => PROVIDERS,
     discoverModels,
     getKeyPoolUsage,
-    createEffortVariants(name: string, efforts?: readonly string[]) {
-      const source = store.list().find((model) => model.name === name);
-      if (!source) throw new Error('Original model no longer exists');
-      if (source.supportsThinking === false) throw new Error('This model is configured without reasoning support');
-      const requested = Array.isArray(efforts)
-        ? [...new Set(efforts.filter((value): value is string => typeof value === 'string').map(normalizeEffortSuffix).filter(isGroupableEffort))]
-        : [];
-      const resolvedEfforts = requested.length ? requested : (['low', 'medium', 'high'] as const);
-      const existingModels = store.list();
-      const names = new Set(existingModels.map((model) => model.name));
-      const format = resolveApiFormat(source.provider, source.apiFormat as ProbeParams['apiFormat']);
-      const baseDisplayName = baseEffortDisplayName(source);
-      const baseId = effortGroupSlug(source.externalModelName || source.name);
-      const effortBudgets: Record<string, number> = {
-        none: 0,
-        off: 0,
-        minimal: 1024,
-        low: 1024,
-        medium: 4096,
-        high: 8192,
-        xhigh: 16384,
-        max: 16384,
-      };
-      const copies = resolvedEfforts.map((effort) => {
-        let target = `${name}-${effort}`;
-        let suffix = 2;
-        while (names.has(target)) target = `${name}-${effort}-${suffix++}`;
-        names.add(target);
-        const copy: ModelEntry = {
-          ...source,
-          name: target,
-          copyFrom: name,
-          displayName: `${baseDisplayName} (${formatEffortLabel(effort)})`,
-          reasoningEffort: effort,
-        };
-        if (format !== 'openai') {
-          const budget = effortBudgets[effort] ?? 4096;
-          copy.thinkingBudget = budget;
-          if (budget > 0) {
-            copy.maxOutputTokens = Math.max(Number(source.maxOutputTokens) || 16384, budget + 1024);
-            if (source.contextWindow && Number(source.contextWindow) <= Number(copy.maxOutputTokens))
-              throw new Error(
-                'The configured context window is too small for these thinking budgets. Adjust the model limits first.',
-              );
-          }
-        }
-        return copy;
-      });
-      const groupId = pickConflictFreeGroupId(baseId, existingModels, (id) =>
-        copies.map((c) => {
-          const suffix = normalizeEffortSuffix(c.reasoningEffort as string);
-          return {
-            ...c,
-            effortGroup: {
-              id,
-              displayName: baseDisplayName,
-              suffix,
-              label: formatEffortLabel(suffix),
-            },
-          };
-        }),
-      );
-      for (const copy of copies) {
-        const suffix = normalizeEffortSuffix(copy.reasoningEffort as string);
-        copy.effortGroup = { id: groupId, displayName: baseDisplayName, suffix, label: formatEffortLabel(suffix) };
-        const validation = validateCustomModel(copy);
-        if (!validation.valid) throw new Error(validation.error);
-      }
-      for (const copy of copies) store.save(copy);
-      return { success: true, count: copies.length };
-    },
-    async createEffortVariantsFromApi(name: string) {
-      const source = store.list().find((model) => model.name === name);
-      if (!source || source.supportsThinking === false) return this.createEffortVariants(name);
-      let discoveredEfforts: string[] | undefined;
-      try {
-        const found = await discoverModels({
-          name: source.name,
-          provider: source.provider,
-          apiUrl: source.apiUrl,
-          apiKey: source.apiKey,
-          apiKeys: source.apiKeys as string[] | undefined,
-          apiFormat: source.apiFormat as ProbeParams['apiFormat'],
-          externalModelName: source.externalModelName,
-          allowUnauthorized: source.allowUnauthorized as boolean | undefined,
-          customHeaders: source.customHeaders as Record<string, string> | undefined,
-          googleAccounts: source.googleAccounts as GoogleAccount[] | undefined,
-          googleProject: source.googleProject as string | undefined,
-          googlePool: source.googlePool as GooglePoolOptions | undefined,
-        });
-        const ext = String(source.externalModelName || '');
-        const strippedName = source.name.replace(/^models\//, '');
-        const discovered = found.models as DiscoveredModel[];
-        const matched =
-          discovered.find((m) => m.id === ext) ||
-          discovered.find((m) => m.id.toLowerCase() === ext.toLowerCase()) ||
-          discovered.find((m) => m.id === strippedName);
-        if (matched?.reasoningEfforts?.length) discoveredEfforts = matched.reasoningEfforts;
-      } catch {
-        /* Fall back to default low/medium/high variants when API discovery is unavailable. */
-      }
-      const result = this.createEffortVariants(name, discoveredEfforts);
-      return { ...result, efforts: discoveredEfforts ?? ['low', 'medium', 'high'] };
-    },
+    createEffortVariants,
+    createEffortVariantsFromApi,
     async googleLogin(options: GoogleLoginOptions) {
       if (loginController) throw new Error('A Google login is already in progress');
       const controller = new AbortController();

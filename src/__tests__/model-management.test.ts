@@ -1552,7 +1552,8 @@ describe('provider discovery and saved credentials', () => {
       externalModelName: 'Qwen4-35B',
       supportsThinking: true,
     });
-    const apiResult = await manager.createEffortVariantsFromApi('models/strata-qwen');
+    const { createEffortVariantsFromApi } = manager;
+    const apiResult = await createEffortVariantsFromApi('models/strata-qwen');
     expect(apiResult).toEqual({ success: true, count: 4, efforts: ['off', 'low', 'high', 'xhigh'] });
     const created = manager.store.read().slice(1);
     expect(created.map((m) => m.reasoningEffort)).toEqual(['off', 'low', 'high', 'xhigh']);
