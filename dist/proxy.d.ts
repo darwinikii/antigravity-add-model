@@ -24,7 +24,7 @@ export interface CustomModel {
     nativeRoles?: import('./proxy/modelCatalog').NativeModelRole[];
     apiFormat?: import('./providers').ApiFormat;
     fallbackModels?: string[];
-    reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+    reasoningEffort?: string;
     /** Groups this entry with its siblings into one picker row that has a native Thinking effort submenu. */
     effortGroup?: import('./proxy/modelCatalog').EffortGroup;
     compactionReasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';

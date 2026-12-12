@@ -1515,8 +1515,66 @@ describe('provider discovery and saved credentials', () => {
     const { manager } = setup();
     const found = await manager.discoverModels({ provider: 'custom', apiUrl: `${url}/v1` });
     expect(found.models).toHaveLength(2);
-    expect(found.models[0]).toMatchObject({ id: 'model-with-thinking', contextWindow: 131072, supportsThinking: true });
-    expect(found.models[1]).toMatchObject({ id: 'model-without-thinking', contextWindow: 8192, supportsThinking: false });
+    expect(found.models[0]).toMatchObject({
+      id: 'model-with-thinking',
+      contextWindow: 131072,
+      supportsThinking: true,
+      reasoningEfforts: ['off', 'low', 'high', 'xhigh'],
+    });
+    expect(found.models[1]).toMatchObject({
+      id: 'model-without-thinking',
+      contextWindow: 8192,
+      supportsThinking: false,
+      reasoningEfforts: ['off'],
+    });
+  });
+
+  it('creates effort variants from API-discovered reasoning efforts and falls back cleanly', async () => {
+    const strataUrl = await server((_req, res) =>
+      res.end(
+        JSON.stringify({
+          data: [
+            {
+              id: 'Qwen4-35B',
+              meta: { n_ctx: 131072, reasoning_effort: ['off', 'low', 'high', 'xhigh'] },
+            },
+          ],
+        }),
+      ),
+    );
+    const { manager } = setup();
+    manager.saveModel({
+      ...entry,
+      name: 'models/strata-qwen',
+      displayName: 'Qwen4 35B',
+      provider: 'custom',
+      apiUrl: `${strataUrl}/v1/chat/completions`,
+      externalModelName: 'Qwen4-35B',
+      supportsThinking: true,
+    });
+    const apiResult = await manager.createEffortVariantsFromApi('models/strata-qwen');
+    expect(apiResult).toEqual({ success: true, count: 4, efforts: ['off', 'low', 'high', 'xhigh'] });
+    const created = manager.store.read().slice(1);
+    expect(created.map((m) => m.reasoningEffort)).toEqual(['off', 'low', 'high', 'xhigh']);
+    expect(created.map((m) => m.effortGroup)).toEqual([
+      { id: 'qwen4-35b-effort', displayName: 'Qwen4 35B', suffix: 'off', label: 'Off' },
+      { id: 'qwen4-35b-effort', displayName: 'Qwen4 35B', suffix: 'low', label: 'Low' },
+      { id: 'qwen4-35b-effort', displayName: 'Qwen4 35B', suffix: 'high', label: 'High' },
+      { id: 'qwen4-35b-effort', displayName: 'Qwen4 35B', suffix: 'xhigh', label: 'Extra High' },
+    ]);
+
+    const plainUrl = await server((_req, res) => res.end(JSON.stringify({ data: [{ id: 'plain-model' }] })));
+    manager.saveModel({
+      ...entry,
+      name: 'models/plain',
+      displayName: 'Plain',
+      provider: 'custom',
+      apiUrl: `${plainUrl}/v1/chat/completions`,
+      externalModelName: 'plain-model',
+      supportsThinking: true,
+    });
+    const fallbackResult = await manager.createEffortVariantsFromApi('models/plain');
+    expect(fallbackResult).toEqual({ success: true, count: 3, efforts: ['low', 'medium', 'high'] });
   });
 
   it('probes saved masked credentials and verifies the chosen model without generating', async () => {

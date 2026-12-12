@@ -156,10 +156,10 @@ function validateCustomModel(model) {
     for (const field of ['reasoningEffort', 'compactionReasoningEffort']) {
         // 'max' is a valid provider effort (e.g. Meta Muse) for normal requests.
         // Compaction stays restricted: its token-budget map has no entry for 'max'.
-        const allowed = field === 'reasoningEffort'
-            ? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-            : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
-        if (m[field] !== undefined && !allowed.includes(m[field])) {
+        const validEffort = field === 'reasoningEffort'
+            ? typeof m[field] === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(m[field])
+            : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(m[field]);
+        if (m[field] !== undefined && !validEffort) {
             return { valid: false, error: `Invalid ${field}` };
         }
     }

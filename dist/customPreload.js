@@ -1209,7 +1209,7 @@ window.addEventListener('DOMContentLoaded', () => {
                         : [
                             button('Effort variants', () => {
                                 const { body, status, close } = openModal('Create reasoning variants');
-                                body.append(element('p', 'agy-muted', 'Creates three copies with low, medium and high reasoning effort. The provider must support reasoning. For Google and Anthropic formats the thinking budgets are 1,024 / 4,096 / 8,192 tokens; output limits increase if needed to fit the budget. Existing models and credentials are preserved.'));
+                                body.append(element('p', 'agy-muted', 'Fetches the model\'s supported reasoning effort levels from the API and creates grouped variants (falls back to low, medium, and high if not reported). For Google and Anthropic formats the thinking budgets are 1,024 / 4,096 / 8,192 tokens (up to 16,384 for xhigh/max); output limits increase if needed to fit the budget. Existing models and credentials are preserved.'));
                                 body.append(button('Create three variants', async () => {
                                     requireSuccess(await electron_1.ipcRenderer.invoke('storage:create-effort-variants', model.name));
                                     close();

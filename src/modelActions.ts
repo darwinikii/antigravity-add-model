@@ -72,7 +72,7 @@ export function createModelActions(
     },
     'storage:test-model-connection': manager.testModel,
     'storage:test-model-generation': manager.testGeneration,
-    'storage:create-effort-variants': manager.createEffortVariants,
+    'storage:create-effort-variants': manager.createEffortVariantsFromApi,
     'storage:get-provider-presets': manager.presets,
     'storage:discover-models': manager.discoverModels,
     'storage:discover-local': manager.discoverLocal,

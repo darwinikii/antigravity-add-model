@@ -28,6 +28,7 @@ export interface DiscoveredModel {
     maxOutputTokens?: number;
     supportsVision?: boolean;
     supportsThinking?: boolean;
+    reasoningEfforts?: string[];
 }
 export declare function checkedUrl(value: string): URL;
 /** Small bounded requests, no credential forwarding across redirects. */
@@ -89,10 +90,18 @@ export declare function createModelManager(directory: string, codec: SecretCodec
             }[];
         }[];
     }>;
-    createEffortVariants(name: string): {
+    createEffortVariants(name: string, efforts?: readonly string[]): {
         success: boolean;
         count: number;
     };
+    createEffortVariantsFromApi(name: string): Promise<{
+        success: boolean;
+        count: number;
+    } | {
+        efforts: string[];
+        success: boolean;
+        count: number;
+    }>;
     googleLogin(options: GoogleLoginOptions): Promise<{
         success: boolean;
         account: GoogleAccount;

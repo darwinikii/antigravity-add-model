@@ -61,6 +61,7 @@ export interface DiscoveredModel {
   maxOutputTokens?: number;
   supportsVision?: boolean;
   supportsThinking?: boolean;
+  reasoningEfforts?: string[];
 }
 
 const normalizeEffortSuffix = (value: string): string => value.trim().toLowerCase();
@@ -316,6 +317,23 @@ function parseModels(data: unknown, provider?: string): DiscoveredModel[] {
             : Array.isArray(item.meta?.reasoning_effort)
               ? item.meta.reasoning_effort.some((value: unknown) => typeof value === 'string' && value !== 'off' && value !== 'none')
               : undefined;
+      const rawEfforts = [
+        item.meta?.reasoning_effort,
+        item.meta?.reasoning_efforts,
+        item.reasoning_effort,
+        item.reasoning_efforts,
+        item.supported_reasoning_efforts,
+      ].find(Array.isArray) as unknown[] | undefined;
+      const reasoningEfforts = rawEfforts
+        ? [
+            ...new Set(
+              rawEfforts
+                .filter((value): value is string => typeof value === 'string')
+                .map(normalizeEffortSuffix)
+                .filter((value) => isGroupableEffort(value)),
+            ),
+          ]
+        : undefined;
       return {
         id: String(nativeWorkers ? item.name || '' : item.id || item.model || item.name || '').replace(/^models\//, ''),
         displayName: String(
@@ -325,6 +343,7 @@ function parseModels(data: unknown, provider?: string): DiscoveredModel[] {
         ...(maxOutputTokens ? { maxOutputTokens } : {}),
         ...(supportsVision !== undefined ? { supportsVision } : {}),
         ...(supportsThinking !== undefined ? { supportsThinking } : {}),
+        ...(reasoningEfforts?.length ? { reasoningEfforts } : {}),
       };
     })
     .filter((item) => {
@@ -971,16 +990,30 @@ export function createModelManager(
     presets: () => PROVIDERS,
     discoverModels,
     getKeyPoolUsage,
-    createEffortVariants(name: string) {
+    createEffortVariants(name: string, efforts?: readonly string[]) {
       const source = store.list().find((model) => model.name === name);
       if (!source) throw new Error('Original model no longer exists');
       if (source.supportsThinking === false) throw new Error('This model is configured without reasoning support');
+      const requested = Array.isArray(efforts)
+        ? [...new Set(efforts.filter((value): value is string => typeof value === 'string').map(normalizeEffortSuffix).filter(isGroupableEffort))]
+        : [];
+      const resolvedEfforts = requested.length ? requested : (['low', 'medium', 'high'] as const);
       const existingModels = store.list();
       const names = new Set(existingModels.map((model) => model.name));
       const format = resolveApiFormat(source.provider, source.apiFormat as ProbeParams['apiFormat']);
       const baseDisplayName = baseEffortDisplayName(source);
       const baseId = effortGroupSlug(source.externalModelName || source.name);
-      const copies = (['low', 'medium', 'high'] as const).map((effort, index) => {
+      const effortBudgets: Record<string, number> = {
+        none: 0,
+        off: 0,
+        minimal: 1024,
+        low: 1024,
+        medium: 4096,
+        high: 8192,
+        xhigh: 16384,
+        max: 16384,
+      };
+      const copies = resolvedEfforts.map((effort) => {
         let target = `${name}-${effort}`;
         let suffix = 2;
         while (names.has(target)) target = `${name}-${effort}-${suffix++}`;
@@ -993,13 +1026,15 @@ export function createModelManager(
           reasoningEffort: effort,
         };
         if (format !== 'openai') {
-          const budget = [1024, 4096, 8192][index];
+          const budget = effortBudgets[effort] ?? 4096;
           copy.thinkingBudget = budget;
-          copy.maxOutputTokens = Math.max(Number(source.maxOutputTokens) || 16384, budget + 1024);
-          if (source.contextWindow && Number(source.contextWindow) <= Number(copy.maxOutputTokens))
-            throw new Error(
-              'The configured context window is too small for these thinking budgets. Adjust the model limits first.',
-            );
+          if (budget > 0) {
+            copy.maxOutputTokens = Math.max(Number(source.maxOutputTokens) || 16384, budget + 1024);
+            if (source.contextWindow && Number(source.contextWindow) <= Number(copy.maxOutputTokens))
+              throw new Error(
+                'The configured context window is too small for these thinking budgets. Adjust the model limits first.',
+              );
+          }
         }
         return copy;
       });
@@ -1025,6 +1060,39 @@ export function createModelManager(
       }
       for (const copy of copies) store.save(copy);
       return { success: true, count: copies.length };
+    },
+    async createEffortVariantsFromApi(name: string) {
+      const source = store.list().find((model) => model.name === name);
+      if (!source || source.supportsThinking === false) return this.createEffortVariants(name);
+      let discoveredEfforts: string[] | undefined;
+      try {
+        const found = await discoverModels({
+          name: source.name,
+          provider: source.provider,
+          apiUrl: source.apiUrl,
+          apiKey: source.apiKey,
+          apiKeys: source.apiKeys as string[] | undefined,
+          apiFormat: source.apiFormat as ProbeParams['apiFormat'],
+          externalModelName: source.externalModelName,
+          allowUnauthorized: source.allowUnauthorized as boolean | undefined,
+          customHeaders: source.customHeaders as Record<string, string> | undefined,
+          googleAccounts: source.googleAccounts as GoogleAccount[] | undefined,
+          googleProject: source.googleProject as string | undefined,
+          googlePool: source.googlePool as GooglePoolOptions | undefined,
+        });
+        const ext = String(source.externalModelName || '');
+        const strippedName = source.name.replace(/^models\//, '');
+        const discovered = found.models as DiscoveredModel[];
+        const matched =
+          discovered.find((m) => m.id === ext) ||
+          discovered.find((m) => m.id.toLowerCase() === ext.toLowerCase()) ||
+          discovered.find((m) => m.id === strippedName);
+        if (matched?.reasoningEfforts?.length) discoveredEfforts = matched.reasoningEfforts;
+      } catch {
+        /* Fall back to default low/medium/high variants when API discovery is unavailable. */
+      }
+      const result = this.createEffortVariants(name, discoveredEfforts);
+      return { ...result, efforts: discoveredEfforts ?? ['low', 'medium', 'high'] };
     },
     async googleLogin(options: GoogleLoginOptions) {
       if (loginController) throw new Error('A Google login is already in progress');
