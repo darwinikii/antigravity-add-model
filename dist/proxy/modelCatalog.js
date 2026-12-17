@@ -12,6 +12,7 @@ exports.fallbackModelDisplayName = fallbackModelDisplayName;
 exports.catalogDisplayNames = catalogDisplayNames;
 exports.mergeOrchestratorModelRoles = mergeOrchestratorModelRoles;
 exports.mergeCloudCodeCatalog = mergeCloudCodeCatalog;
+exports.sortEffortGroupModels = sortEffortGroupModels;
 exports.withEffortGroups = withEffortGroups;
 const node_crypto_1 = require("node:crypto");
 const KNOWN_EFFORT_LABELS = {
@@ -277,6 +278,19 @@ function mergeCloudCodeCatalog(upstream, entries) {
         result.agentModelSorts.push({ displayName: 'Custom models', groups: [{ modelIds: ids }] });
     return result;
 }
+/** Place `effortGroup.default` entries first within their group while keeping relative order elsewhere. */
+function sortEffortGroupModels(models) {
+    const hasDefault = new Set(models.filter((item) => item.effortGroup?.default).map((item) => item.effortGroup.id));
+    if (!hasDefault.size)
+        return models;
+    return [...models].sort((a, b) => {
+        const ga = a.effortGroup;
+        const gb = b.effortGroup;
+        if (!ga || !gb || ga.id !== gb.id)
+            return 0;
+        return Number(Boolean(gb.default)) - Number(Boolean(ga.default));
+    });
+}
 /** Declare the picker rows whose entries differ only by thinking level, mirroring native `groupedModels`. */
 function withEffortGroups(catalog, models) {
     var _a;
@@ -285,12 +299,19 @@ function withEffortGroups(catalog, models) {
         const group = model.effortGroup;
         if (!group)
             continue;
-        const entry = (groups[_a = (0, exports.effortGroupKey)(group)] ?? (groups[_a] = { displayName: group.displayName, supportedThinkingLevels: [] }));
-        entry.supportedThinkingLevels.push({ thinkingSuffix: group.suffix, thinkingDisplayName: group.label });
+        const entry = (groups[_a = (0, exports.effortGroupKey)(group)] ?? (groups[_a] = { displayName: group.displayName, levels: [] }));
+        entry.levels.push({
+            thinkingSuffix: group.suffix,
+            thinkingDisplayName: group.label,
+            isDefault: Boolean(group.default),
+        });
     }
     const order = ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-    for (const entry of Object.values(groups)) {
-        entry.supportedThinkingLevels.sort((a, b) => {
+    const formatted = {};
+    for (const [key, entry] of Object.entries(groups)) {
+        entry.levels.sort((a, b) => {
+            if (a.isDefault !== b.isDefault)
+                return a.isDefault ? -1 : 1;
             const ia = order.indexOf(a.thinkingSuffix);
             const ib = order.indexOf(b.thinkingSuffix);
             if (ia !== -1 && ib !== -1)
@@ -301,10 +322,17 @@ function withEffortGroups(catalog, models) {
                 return 1;
             return a.thinkingSuffix.localeCompare(b.thinkingSuffix);
         });
+        formatted[key] = {
+            displayName: entry.displayName,
+            supportedThinkingLevels: entry.levels.map(({ thinkingSuffix, thinkingDisplayName }) => ({
+                thinkingSuffix,
+                thinkingDisplayName,
+            })),
+        };
     }
-    if (!Object.keys(groups).length)
+    if (!Object.keys(formatted).length)
         return catalog;
     const existing = catalog.groupedModels && typeof catalog.groupedModels === 'object' ? catalog.groupedModels : {};
-    return { ...catalog, groupedModels: { ...existing, ...groups } };
+    return { ...catalog, groupedModels: { ...existing, ...formatted } };
 }
 //# sourceMappingURL=modelCatalog.js.map

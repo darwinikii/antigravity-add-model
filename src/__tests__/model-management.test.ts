@@ -192,6 +192,19 @@ describe('model storage and compatibility', () => {
 
     manager.saveModel({ ...qwenBase, name: 'models/qwen-high-dup', displayName: 'Qwen (High 2)', reasoningEffort: 'high' });
     expect(manager.store.read()[4].effortGroup).toBeUndefined();
+
+    // Setting effortGroup.default: true clears default on any previously-default sibling while preserving secrets
+    const highEntry = manager.store.list()[1];
+    manager.saveModel({ ...highEntry, originalName: highEntry.name, effortGroup: { ...highEntry.effortGroup!, default: true } });
+    expect(manager.store.read()[1].effortGroup?.default).toBe(true);
+
+    const xhighEntry = manager.store.list()[2];
+    manager.saveModel({ ...xhighEntry, originalName: xhighEntry.name, effortGroup: { ...xhighEntry.effortGroup!, default: true } });
+    const afterDefaultSwitch = manager.store.read();
+    expect(afterDefaultSwitch[1].effortGroup?.default).toBeUndefined();
+    expect(afterDefaultSwitch[2].effortGroup?.default).toBe(true);
+    expect(afterDefaultSwitch[1].apiKey).toBe(afterDefaultSwitch[0].apiKey);
+    expect(afterDefaultSwitch[1].customHeaders).toEqual(afterDefaultSwitch[0].customHeaders);
   });
 
   it('creates valid Anthropic thinking budgets and rejects unsupported or too-small configurations before writing', () => {

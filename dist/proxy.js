@@ -168,9 +168,7 @@ function customCloudCodeCatalog(upstream = {}) {
     const models = loadCustomModels();
     const identities = modelIdentities(models, upstream);
     const labels = (0, modelCatalog_1.catalogDisplayNames)(models, upstream);
-    const catalog = (0, modelCatalog_1.mergeCloudCodeCatalog)(upstream, models
-        .filter((model) => identities.get(model.name)?.placeholderId)
-        .map((model) => {
+    const catalog = (0, modelCatalog_1.mergeCloudCodeCatalog)(upstream, (0, modelCatalog_1.sortEffortGroupModels)(models.filter((model) => identities.get(model.name)?.placeholderId)).map((model) => {
         const identity = identities.get(model.name);
         const slug = identity.catalogId;
         const cap = (0, modelUtils_1.detectModelCapabilities)(model);

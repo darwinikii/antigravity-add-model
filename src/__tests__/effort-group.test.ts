@@ -6,6 +6,7 @@ import {
   fallbackModelDisplayName,
   formatEffortLabel,
   legacyModelSlug,
+  sortEffortGroupModels,
   withEffortGroups,
   type EffortGroup,
 } from '../proxy/modelCatalog';
@@ -120,5 +121,38 @@ describe('effort groups', () => {
     expect(effortThinkingLevel('max')).toBe(100);
     expect(effortThinkingLevel('minimal')).toBe(1);
     expect(effortThinkingLevel('ultra-fast')).toBe(2);
+  });
+
+  it('places effortGroup.default first in supportedThinkingLevels and model order, and validates default boolean', () => {
+    const withDefault = levels.map((suffix) => ({
+      ...model(suffix),
+      effortGroup: {
+        id: 'mux-luna',
+        displayName: 'Luna',
+        suffix,
+        label: suffix === 'xhigh' ? 'Extra High' : suffix,
+        ...(suffix === 'high' ? { default: true } : {}),
+      },
+    }));
+    type Grouped = { groupedModels: Record<string, { supportedThinkingLevels: { thinkingSuffix: string }[] }> };
+    const result = withEffortGroups({}, withDefault) as Grouped;
+    expect(
+      result.groupedModels['custom-mux-luna'].supportedThinkingLevels.map((level) => level.thinkingSuffix),
+    ).toEqual(['high', 'low', 'medium', 'xhigh']);
+    expect(sortEffortGroupModels(withDefault).map((item) => item.effortGroup?.suffix)).toEqual([
+      'high',
+      'xhigh',
+      'low',
+      'medium',
+    ]);
+    expect(validateCustomModel({ ...withDefault[2], apiUrl: 'http://x', provider: 'openai' } as never).valid).toBe(true);
+    expect(
+      validateCustomModel({
+        ...withDefault[2],
+        apiUrl: 'http://x',
+        provider: 'openai',
+        effortGroup: { ...withDefault[2].effortGroup, default: 'yes' },
+      } as never).valid,
+    ).toBe(false);
   });
 });

@@ -144,6 +144,7 @@ import {
   catalogDisplayNames,
   effortThinkingLevel,
   effortGroupConflicts,
+  sortEffortGroupModels,
   withEffortGroups,
   fallbackModelDisplayName,
   localModelSlug,
@@ -262,9 +263,7 @@ function customCloudCodeCatalog(upstream: unknown = {}): Record<string, unknown>
   const labels = catalogDisplayNames(models, upstream);
   const catalog = mergeCloudCodeCatalog(
     upstream,
-    models
-      .filter((model) => identities.get(model.name)?.placeholderId)
-      .map((model) => {
+    sortEffortGroupModels(models.filter((model) => identities.get(model.name)?.placeholderId)).map((model) => {
         const identity = identities.get(model.name)!;
         const slug = identity.catalogId;
         const cap = detectModelCapabilities(model);

@@ -8,6 +8,7 @@ export interface EffortGroup {
   displayName: string;
   suffix: string;
   label: string;
+  default?: boolean;
 }
 const KNOWN_EFFORT_LABELS: Record<string, string> = {
   none: 'None',
@@ -290,18 +291,39 @@ export function mergeCloudCodeCatalog(upstream: unknown, entries: CatalogEntry[]
   return result;
 }
 
+/** Place `effortGroup.default` entries first within their group while keeping relative order elsewhere. */
+export function sortEffortGroupModels<T extends CatalogIdentity>(models: T[]): T[] {
+  const hasDefault = new Set(models.filter((item) => item.effortGroup?.default).map((item) => item.effortGroup!.id));
+  if (!hasDefault.size) return models;
+  return [...models].sort((a, b) => {
+    const ga = a.effortGroup;
+    const gb = b.effortGroup;
+    if (!ga || !gb || ga.id !== gb.id) return 0;
+    return Number(Boolean(gb.default)) - Number(Boolean(ga.default));
+  });
+}
+
 /** Declare the picker rows whose entries differ only by thinking level, mirroring native `groupedModels`. */
 export function withEffortGroups(catalog: Record<string, unknown>, models: CatalogIdentity[]): Record<string, unknown> {
-  const groups: Record<string, { displayName: string; supportedThinkingLevels: { thinkingSuffix: string; thinkingDisplayName: string }[] }> = {};
+  const groups: Record<
+    string,
+    { displayName: string; levels: { thinkingSuffix: string; thinkingDisplayName: string; isDefault: boolean }[] }
+  > = {};
   for (const model of models) {
     const group = model.effortGroup;
     if (!group) continue;
-    const entry = (groups[effortGroupKey(group)] ??= { displayName: group.displayName, supportedThinkingLevels: [] });
-    entry.supportedThinkingLevels.push({ thinkingSuffix: group.suffix, thinkingDisplayName: group.label });
+    const entry = (groups[effortGroupKey(group)] ??= { displayName: group.displayName, levels: [] });
+    entry.levels.push({
+      thinkingSuffix: group.suffix,
+      thinkingDisplayName: group.label,
+      isDefault: Boolean(group.default),
+    });
   }
   const order = ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-  for (const entry of Object.values(groups)) {
-    entry.supportedThinkingLevels.sort((a, b) => {
+  const formatted: Record<string, { displayName: string; supportedThinkingLevels: { thinkingSuffix: string; thinkingDisplayName: string }[] }> = {};
+  for (const [key, entry] of Object.entries(groups)) {
+    entry.levels.sort((a, b) => {
+      if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
       const ia = order.indexOf(a.thinkingSuffix);
       const ib = order.indexOf(b.thinkingSuffix);
       if (ia !== -1 && ib !== -1) return ia - ib;
@@ -309,8 +331,15 @@ export function withEffortGroups(catalog: Record<string, unknown>, models: Catal
       if (ib !== -1) return 1;
       return a.thinkingSuffix.localeCompare(b.thinkingSuffix);
     });
+    formatted[key] = {
+      displayName: entry.displayName,
+      supportedThinkingLevels: entry.levels.map(({ thinkingSuffix, thinkingDisplayName }) => ({
+        thinkingSuffix,
+        thinkingDisplayName,
+      })),
+    };
   }
-  if (!Object.keys(groups).length) return catalog;
+  if (!Object.keys(formatted).length) return catalog;
   const existing = catalog.groupedModels && typeof catalog.groupedModels === 'object' ? catalog.groupedModels : {};
-  return { ...catalog, groupedModels: { ...existing, ...groups } };
+  return { ...catalog, groupedModels: { ...existing, ...formatted } };
 }

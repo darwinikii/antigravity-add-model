@@ -1367,6 +1367,12 @@ window.addEventListener('DOMContentLoaded', () => {
                 value,
                 value || 'Provider default',
             ]), String(existing?.reasoningEffort || ''));
+            const effortDefault = mode === 'edit' && existing?.effortGroup && typeof existing.effortGroup === 'object'
+                ? selectField(advancedGrid, 'Default effort in submenu', 'agy-effort-default', [
+                    ['false', 'No'],
+                    ['true', 'Yes (default)'],
+                ], String(Boolean(existing.effortGroup.default)))
+                : undefined;
             const thinking = field(advancedGrid, 'Thinking budget (tokens)', 'agy-thinking-budget', existing?.thinkingBudget != null ? String(existing.thinkingBudget) : '', 'number');
             const compactionEffort = selectField(advancedGrid, 'Compaction reasoning effort', 'agy-compaction-effort', ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'].map((value) => [
                 value,
@@ -1389,6 +1395,11 @@ window.addEventListener('DOMContentLoaded', () => {
                 ['true', 'Supported'],
                 ['false', 'Unsupported'],
             ], existing?.supportsVision == null ? '' : String(existing.supportsVision));
+            const thinkingSupport = selectField(advancedGrid, 'Thinking support', 'agy-thinking', [
+                ['', 'Auto detect'],
+                ['true', 'Supported'],
+                ['false', 'Unsupported'],
+            ], existing?.supportsThinking == null ? '' : String(existing.supportsThinking));
             const rawUrl = selectField(advancedGrid, 'Endpoint path', 'agy-raw-url', [
                 ['false', 'Normalize for provider'],
                 ['true', 'Use exactly as entered'],
@@ -1559,11 +1570,16 @@ window.addEventListener('DOMContentLoaded', () => {
                                         .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
                                         .join(' ') ||
                                         suffix);
-                                return {
+                                const nextGroup = {
                                     ...existing.effortGroup,
                                     suffix,
                                     label,
                                 };
+                                if (effortDefault?.value === 'true')
+                                    nextGroup.default = true;
+                                else
+                                    delete nextGroup.default;
+                                return nextGroup;
                             })()
                             : undefined
                         : undefined,
@@ -1582,6 +1598,7 @@ window.addEventListener('DOMContentLoaded', () => {
                     extraBody: readJson(extraBody, 'Additional request fields'),
                     systemPrompt: systemPrompt.value.trim() || undefined,
                     supportsVision: vision.value === '' ? undefined : vision.value === 'true',
+                    supportsThinking: thinkingSupport.value === '' ? undefined : thinkingSupport.value === 'true',
                     rawUrl: rawUrl.value === 'true',
                     allowUnauthorized: tls.value === 'true',
                     circuitBreaker: breakerEnabled.value || breakerThreshold.value || breakerCooldown.value

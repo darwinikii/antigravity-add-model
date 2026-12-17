@@ -1772,8 +1772,22 @@ describe('Google fleet and native picker search', () => {
 
     await f.click('Edit');
     f.input('agy-reasoning-effort', 'max');
+    f.input('agy-effort-default', 'true');
     await f.click('Save model');
-    expect(savedModel?.effortGroup).toEqual({ id: 'qwen', displayName: 'Qwen', suffix: 'max', label: 'Max' });
+    expect(savedModel?.effortGroup).toEqual({
+      id: 'qwen',
+      displayName: 'Qwen',
+      suffix: 'max',
+      label: 'Max',
+      default: true,
+    });
+
+    await f.click('Edit');
+    f.input('agy-effort-default', 'false');
+    f.input('agy-thinking', 'true');
+    await f.click('Save model');
+    expect(savedModel?.effortGroup).toEqual({ id: 'qwen', displayName: 'Qwen', suffix: 'low', label: 'Low' });
+    expect(savedModel?.supportsThinking).toBe(true);
 
     await f.click('Edit');
     f.input('agy-reasoning-effort', '');

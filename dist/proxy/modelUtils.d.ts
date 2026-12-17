@@ -11,6 +11,9 @@ export interface CustomModelConfig {
     maxOutputTokens?: number;
     supportsVision?: boolean;
     supportsThinking?: boolean;
+    reasoningEffort?: string;
+    effortGroup?: unknown;
+    thinkingBudget?: number;
     compactionReasoningEffort?: string;
     compactionThresholdPercent?: number;
 }

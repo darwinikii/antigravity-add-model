@@ -87,10 +87,16 @@ function detectModelCapabilities(m, includeDisplayName = true) {
     const nameLower = (m.name || '').toLowerCase();
     const extLower = (m.externalModelName || '').toLowerCase();
     const displayLower = includeDisplayName ? (m.displayName || '').toLowerCase() : '';
+    const hasEffortThinking = Boolean(m.effortGroup) ||
+        (typeof m.reasoningEffort === 'string' &&
+            m.reasoningEffort.trim() !== '' &&
+            !['none', 'off'].includes(m.reasoningEffort.trim().toLowerCase())) ||
+        (typeof m.thinkingBudget === 'number' && m.thinkingBudget > 0);
     const isThinking = m.supportsThinking ??
         (m.provider === 'anthropic' ||
             m.provider === 'openai' ||
             m.provider === 'openrouter' ||
+            hasEffortThinking ||
             THINKING_PATTERN.test(nameLower) ||
             THINKING_PATTERN.test(extLower) ||
             (includeDisplayName && THINKING_PATTERN.test(displayLower)));

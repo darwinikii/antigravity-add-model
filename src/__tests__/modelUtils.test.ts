@@ -156,6 +156,23 @@ describe('detectModelCapabilities', () => {
     });
     expect(result.isClaude).toBe(true);
   });
+
+  it('infers thinking support from effortGroup, active reasoningEffort, or positive thinkingBudget unless disabled', () => {
+    expect(detectModelCapabilities({ name: 'models/custom-a', provider: 'custom', effortGroup: { id: 'a' } }).isThinking).toBe(true);
+    expect(detectModelCapabilities({ name: 'models/custom-b', provider: 'custom', reasoningEffort: 'medium' }).isThinking).toBe(true);
+    expect(detectModelCapabilities({ name: 'models/custom-c', provider: 'custom', thinkingBudget: 4096 }).isThinking).toBe(true);
+    expect(detectModelCapabilities({ name: 'models/custom-off', provider: 'custom', reasoningEffort: 'off' }).isThinking).toBe(false);
+    expect(detectModelCapabilities({ name: 'models/custom-none', provider: 'custom', reasoningEffort: 'none' }).isThinking).toBe(false);
+    expect(
+      detectModelCapabilities({
+        name: 'models/custom-disabled',
+        provider: 'custom',
+        effortGroup: { id: 'a' },
+        reasoningEffort: 'medium',
+        supportsThinking: false,
+      }).isThinking,
+    ).toBe(false);
+  });
 });
 
 describe('detectModelCapabilitiesByName', () => {

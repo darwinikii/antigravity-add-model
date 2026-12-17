@@ -6,6 +6,7 @@ export interface EffortGroup {
     displayName: string;
     suffix: string;
     label: string;
+    default?: boolean;
 }
 export declare function formatEffortLabel(suffix: string): string;
 export declare const EFFORT_THINKING_LEVEL: Record<string, number>;
@@ -56,6 +57,8 @@ export declare function mergeOrchestratorModelRoles(upstream: unknown, roles: Or
 };
 /** Preserve native metadata while advertising only configured custom models in every response shape. */
 export declare function mergeCloudCodeCatalog(upstream: unknown, entries: CatalogEntry[]): Record<string, unknown>;
+/** Place `effortGroup.default` entries first within their group while keeping relative order elsewhere. */
+export declare function sortEffortGroupModels<T extends CatalogIdentity>(models: T[]): T[];
 /** Declare the picker rows whose entries differ only by thinking level, mirroring native `groupedModels`. */
 export declare function withEffortGroups(catalog: Record<string, unknown>, models: CatalogIdentity[]): Record<string, unknown>;
 //# sourceMappingURL=modelCatalog.d.ts.map

@@ -432,6 +432,30 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
             const { originalName: _orig, copyFrom: _copy, ...cleanModel } = modelToSave;
             store.import([cleanModel, ...siblingUpdates]);
         }
+        else if (modelToSave.effortGroup?.default === true) {
+            const groupId = modelToSave.effortGroup.id;
+            const defaultSiblings = store
+                .list()
+                .filter((item) => item.name !== modelToSave.name &&
+                item.name !== model.originalName &&
+                item.effortGroup?.id === groupId &&
+                item.effortGroup.default === true);
+            if (defaultSiblings.length) {
+                if (model.originalName && model.originalName !== model.name) {
+                    const { effortGroup: _drop, ...plainRename } = modelToSave;
+                    store.save(plainRename);
+                }
+                const clearedSiblings = defaultSiblings.map((sibling) => {
+                    const { default: _prevDefault, ...restGroup } = sibling.effortGroup;
+                    return { ...sibling, effortGroup: restGroup };
+                });
+                const { originalName: _orig, copyFrom: _copy, ...cleanModel } = modelToSave;
+                store.import([cleanModel, ...clearedSiblings]);
+            }
+            else {
+                store.save(modelToSave);
+            }
+        }
         else {
             store.save(modelToSave);
         }
