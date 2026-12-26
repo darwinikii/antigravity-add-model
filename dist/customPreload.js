@@ -1993,14 +1993,16 @@ window.addEventListener('DOMContentLoaded', () => {
     function findSettingsMount() {
         // Desktop settings are a modal over /c/...; older layouts use a settings route.
         // A chat span saying "MCP" is not evidence that the settings page is open.
-        const settingsRoot = Array.from(document.querySelectorAll('[role="dialog"][aria-label="Settings"],.settings-modal-container,[data-testid="settings-view"],[data-testid="settings-panel"]')).find(isSettingsContent);
+        const settingsRoot = Array.from(document.querySelectorAll('[role="dialog"][aria-label="Settings"],[role="dialog"][aria-label="Ayarlar"],.settings-modal-container,[data-testid="settings-view"],[data-testid="settings-panel"]')).find(isSettingsContent) ||
+            Array.from(document.querySelectorAll('[role="dialog"]')).find((dialog) => isSettingsContent(dialog) &&
+                Boolean(dialog.querySelector('input[placeholder*="Search settings" i],input[placeholder*="Ayarlarda ara" i]')));
         const settingsRoute = /^\/settings(?:\/|$)/i.test(window.location.pathname) || /^#\/?settings(?:\/|\?|$)/i.test(window.location.hash);
         const root = settingsRoot || (settingsRoute ? document.body : null);
         if (!root)
             return null;
         const headings = Array.from(root.querySelectorAll('h1,h2,h3,h4,[role="heading"],div,span'));
         const heading = headings.find((node) => node.children.length === 0 &&
-            /^(Models\s*(?:&|and)\s*Usage|Model Settings|MCP Servers|MCP)$/i.test(node.textContent?.trim() || '') &&
+            /^(Models(?:\s*(?:&|and)\s*Usage)?|Model Settings|Modeller(?:\s*(?:&|ve)\s*Kullanım)?|Model Ayarları|MCP Servers|MCP)$/i.test(node.textContent?.trim() || '') &&
             isSettingsContent(node));
         if (heading) {
             const section = heading.closest('section');
