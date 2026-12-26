@@ -21,6 +21,8 @@ import * as subagentRoutingModule from '../proxy/subagentRouting';
 import * as subagentModels from '../proxy/subagentModels';
 import * as nativeSubagentResponse from '../proxy/nativeSubagentResponse';
 import type { ProxyStartOptions } from '../proxy';
+import * as addonSettings from '../addonSettings';
+import * as diagnosticsModule from '../diagnostics';
 
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
@@ -119,6 +121,8 @@ async function proxyFixture(
       removePlaintextBackup: () => false,
     },
     './proxy/loopbackSecurity': loopbackSecurity,
+    './addonSettings': addonSettings,
+    './diagnostics': diagnosticsModule,
     './proxy/listen': {
       getRequiredProxyPort: () => undefined,
       listenProxy: (server: http.Server) => listenProxy(server, 0),

@@ -23,6 +23,17 @@ export interface SubagentRoutingContext {
   modelName?: string;
   /** The incoming HTTP request's matched custom model before subagent override. */
   httpModelName?: string;
+  /**
+   * Saved custom model names for native tiers (`inherit`, `flash_lite`, `flash`, `pro`).
+   * Applies only while the parent runs on a built-in model; custom parents keep inherit.
+   */
+  tierMap?: Readonly<Partial<Record<string, string>>>;
+  /**
+   * Targets by lower-case subagent type (`TypeName`), such as `browser` (#126). `inherit` sends the
+   * child to a custom parent's model and changes nothing under a built-in parent; a saved name or
+   * `@` alias applies under any parent. An explicit custom-model selection still wins.
+   */
+  typeMap?: Readonly<Record<string, string>>;
 }
 
 interface SpawnIntent {
@@ -60,7 +71,7 @@ interface Binding {
 const TIERS = new Set(['inherit', 'flash_lite', 'flash', 'pro']);
 const MARKER = /\[antigravity-subagent-route:([0-9a-f-]{36})\]/g;
 const DESCRIPTION =
-  'Model for this subagent: inherit (default), flash_lite, flash, or pro, or the exact saved name of an enabled custom model configured in Antigravity. Display labels and unconfigured model names are not accepted.';
+  'Model for this subagent: inherit (default), flash_lite, flash, or pro, the exact saved name of an enabled custom model configured in Antigravity, or an @alias defined for one. Display labels and unconfigured model names are not accepted.';
 
 function object(value: unknown): JsonObject | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonObject) : undefined;
@@ -274,7 +285,12 @@ export class SubagentRoutingBridge {
     const safeName = name.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 120);
     const selected = resolve(safeName);
     if (!selected)
-      throw new SubagentRoutingError(`The requested subagent model "${safeName}" is not an enabled configured custom model.`, 400);
+      throw new SubagentRoutingError(
+        name.startsWith('@')
+          ? `The requested model alias "${safeName}" is not defined in modelAliases in addon_settings.json, or its target is not an enabled configured custom model.`
+          : `The requested subagent model "${safeName}" is not an enabled configured custom model.`,
+        400,
+      );
     return selected;
   }
 
@@ -611,14 +627,28 @@ export class SubagentRoutingBridge {
           400,
         );
       const selector = typeof rawModel === 'string' ? rawModel.trim() : '';
-      const inherited = (!selector || selector === 'inherit') && context.modelName;
-      if (!inherited && (!selector || TIERS.has(selector))) return {};
+      const builtinSelection = !selector || TIERS.has(selector);
+      // A subagent type can name its own target (#126): Antigravity tells the parent to pick
+      // `flash` for browser subagents, which would leave a custom parent's child on Gemini.
+      const rawType = entry.TypeName ?? entry.typeName;
+      const typeTarget =
+        builtinSelection && typeof rawType === 'string' ? context.typeMap?.[rawType.trim().toLowerCase()] : undefined;
+      const typeModel = typeTarget && typeTarget !== 'inherit' ? typeTarget : undefined;
+      const inherited =
+        !typeModel && (typeTarget === 'inherit' || !selector || selector === 'inherit') && context.modelName;
+      // A built-in parent's native tier can be mapped to a custom model (#113). The
+      // mapped child takes the same marker path as an explicit custom selection.
+      const mapped =
+        typeModel ?? (!context.modelName && builtinSelection ? context.tierMap?.[selector || 'inherit'] : undefined);
+      if (!inherited && !mapped && builtinSelection) return {};
       const rawPrompt = entry.Prompt ?? entry.prompt;
       if (typeof rawPrompt !== 'string')
         throw new SubagentRoutingError('Custom-model subagents require a text Prompt for safe routing.', 400);
       return {
         selector: rawModel as string | undefined,
-        modelName: inherited ? this.requireBoundModel(inherited, resolve) : this.requireModel(selector, resolve),
+        modelName: inherited
+          ? this.requireBoundModel(inherited, resolve)
+          : this.requireModel(mapped || selector, resolve),
         inherited: Boolean(inherited),
       };
     });

@@ -17,6 +17,8 @@ import * as modelCatalog from '../proxy/modelCatalog';
 import { runCustomModelRequest } from '../proxy/customRequest';
 import { stopCleanupInterval } from '../proxy/shared';
 import { allocateModelIdentities, IdentityModel } from '../modelIdentity';
+import * as addonSettings from '../addonSettings';
+import * as diagnosticsModule from '../diagnostics';
 
 const identityDirectories: string[] = [];
 afterAll(() => {
@@ -32,6 +34,7 @@ const compiled = ts.transpileModule(fs.readFileSync(path.resolve('src/proxy.ts')
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
 }).outputText;
 
+let addonSettingsText: string | undefined;
 type Failure = 'error' | 'timeout' | 'before-headers' | 'upstream-error';
 function requestModels(
   url: string,
@@ -88,7 +91,10 @@ function requestModels(
   const dependencies: Record<string, unknown> = {
     http: {},
     https: { request },
-    fs: { existsSync: () => true },
+    fs: {
+      existsSync: (file: string) => !String(file).endsWith('addon_settings.json') || addonSettingsText !== undefined,
+      readFileSync: () => addonSettingsText,
+    },
     path,
     electron: { app: { getPath: () => '/fixture' } },
     'electron-log': { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -109,6 +115,8 @@ function requestModels(
     './cryptoStore': { decryptModels: (value: unknown) => value, removePlaintextBackup: () => false },
     './schemaValidator': { validateCustomModel },
     './proxy/loopbackSecurity': loopbackSecurity,
+    './addonSettings': addonSettings,
+    './diagnostics': diagnosticsModule,
     './proxy/listen': {},
   };
   const module = { exports: {} as { handleRequest: http.RequestListener } };
@@ -237,6 +245,21 @@ describe('IDE Cloud Code catalog and picker groups', () => {
     const ids = customIds(response);
     expect(ids).toHaveLength(3);
     expect(sortedIds(response)).toEqual(ids);
+  });
+  it('hides native models listed in addon_settings.json from the picker groups only', () => {
+    const body = {
+      models: { native: { displayName: 'Native' }, locked: { displayName: 'Locked', supportsOrchestrator: true } },
+      agentModelSorts: [{ displayName: 'Recommended', groups: [{ modelIds: ['native', 'locked'] }] }],
+    };
+    addonSettingsText = '{"hiddenNativeModels":["locked"]}';
+    try {
+      const response = requestModels('/v1internal:fetchAvailableModels', body);
+      expect(response.models.locked).toEqual({ displayName: 'Locked', supportsOrchestrator: true });
+      expect(sortedIds(response)).toEqual(['native', ...customIds(response)]);
+    } finally {
+      addonSettingsText = undefined;
+    }
+    expect(sortedIds(requestModels('/v1internal:fetchAvailableModels', body)).slice(0, 2)).toEqual(['native', 'locked']);
   });
   it('preserves native models and nested sort metadata while adding each configured alias once', () => {
     const response = requestModels('/v1internal:fetchAvailableModels', {

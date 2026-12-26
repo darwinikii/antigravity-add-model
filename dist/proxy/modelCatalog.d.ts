@@ -56,7 +56,7 @@ export declare function mergeOrchestratorModelRoles(upstream: unknown, roles: Or
     payload: unknown;
 };
 /** Preserve native metadata while advertising only configured custom models in every response shape. */
-export declare function mergeCloudCodeCatalog(upstream: unknown, entries: CatalogEntry[]): Record<string, unknown>;
+export declare function mergeCloudCodeCatalog(upstream: unknown, entries: CatalogEntry[], hiddenNativeIds?: readonly string[]): Record<string, unknown>;
 /** Place `effortGroup.default` entries first within their group while keeping relative order elsewhere. */
 export declare function sortEffortGroupModels<T extends CatalogIdentity>(models: T[]): T[];
 /** Declare the picker rows whose entries differ only by thinking level, mirroring native `groupedModels`. */

@@ -13,6 +13,8 @@ import * as net from 'node:net';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { getRequiredProxyPort, listenProxy } from '../proxy/listen';
+import * as addonSettings from '../addonSettings';
+import * as diagnosticsModule from '../diagnostics';
 
 const compiled = ts.transpileModule(fs.readFileSync(path.resolve('src/proxy.ts'), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
@@ -107,6 +109,8 @@ function fixture(fixed = true) {
     './cryptoStore': {},
     // These are the production marker parser and listener, with only the socket mocked.
     './proxy/loopbackSecurity': loopbackSecurity,
+    './addonSettings': addonSettings,
+    './diagnostics': diagnosticsModule,
     './proxy/listen': {
       getRequiredProxyPort,
       listenProxy: (server: http.Server, port?: number, allowFallback?: boolean) =>

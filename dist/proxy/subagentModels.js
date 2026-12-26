@@ -17,7 +17,12 @@ function enabledSubagentModelHints(models) {
         .map((model) => ({ name: model.name, displayName: (0, modelCatalog_1.fallbackModelDisplayName)(model) }));
 }
 /** Resolve saved names first; ambiguous aliases and disabled entries never select another model. */
-function resolveConfiguredSubagentModel(models, selector) {
+function resolveConfiguredSubagentModel(models, selector, aliases = {}) {
+    // `@` names are reserved for modelAliases in addon settings (#113); an unknown one selects nothing.
+    if (selector.startsWith('@')) {
+        const target = Object.prototype.hasOwnProperty.call(aliases, selector) ? aliases[selector] : undefined;
+        return target && !target.startsWith('@') ? resolveConfiguredSubagentModel(models, target) : undefined;
+    }
     const exact = models.find((model) => model.name === selector);
     if (exact)
         return exact.enabled !== false ? exact : undefined;

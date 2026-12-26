@@ -348,6 +348,15 @@ including a custom model selected for that subagent. Explicit native tiers keep
 Antigravity's own tier selection. Unknown, ambiguous, or disabled custom model
 selections produce an error instead of silently choosing another model.
 
+Under a built-in parent, those native values can be mapped to custom models with
+`subagentTierMap` in [addon settings](#map-native-subagent-tiers-to-custom-models),
+so a child doesn't use Google quota when the parent forgets to name a custom
+model or a built-in command asks for `flash`. Under any parent, a kind of subagent
+such as `browser` can get its own model with
+[`subagentTypeMap`](#route-subagent-types-to-a-model). Instead of a saved name,
+`Model` can also be an `@` alias from [`modelAliases`](#model-aliases), such as
+`@review`.
+
 The proxy gives each custom-model spawn its own temporary routing marker. The
 child's first request can select its model before the parent receives the tool
 result, and parallel calls do not share a fallback tool-call ID. Markers are
@@ -591,6 +600,17 @@ it. Usage belongs to the final attempted model; earlier failed retry/fallback
 attempts are excluded from token totals. Elapsed time covers the whole request.
 Prompt text, response text, request URLs and credentials are not retained.
 
+Native generation requests that the proxy forwards to Google are listed too, so
+you can tell which requests used Google quota and which ran on a custom model.
+Each shows the native model it asked for and where it went: **Native request sent
+to Google**, or **through the account pool** when [Native Google request
+fallback](#google-cloud-code-account-pools) answered it. Google does not report
+token usage to the proxy for these, so their usage is unknown. A custom model
+request that asked for a different model, such as a subagent routed from a native
+tier or a native picker entry, shows **Asked for &lt;model&gt;**, and a request sent
+to the [native overflow model](#native-overflow-model) shows **Overflow from
+&lt;native model&gt;**.
+
 **Test generation (uses quota)** in the model editor sends the fixed prompt
 `Reply with OK.` with a 1024-token output budget, a 30-second limit, no tools,
 retries or fallback models. It exercises the same request translation as normal
@@ -599,6 +619,135 @@ reasoning models that think before answering; other models stop after replying.
 A reply that contains only reasoning and no answer text still counts as a failure.
 **Test connection** still checks the provider's catalog/authentication without
 requesting generation.
+
+## Addon settings
+
+Settings that apply to the whole addon, not to one model, live in an optional
+`addon_settings.json` beside `custom_models.json` (desktop:
+`~/.gemini/antigravity/addon_settings.json`). Every setting is off when the file
+or the key is missing. The proxy reads the file when it needs a setting, so a
+change applies to the next request without a restart. Invalid values and
+unknown keys are logged as warnings in `main.log` and ignored.
+
+### Hide native models in the picker
+
+`hiddenNativeModels` lists native model IDs to remove from the model picker, for
+example models that your plan cannot use:
+
+```json
+{
+  "hiddenNativeModels": ["NATIVE_MODEL_ID"]
+}
+```
+
+Use the exact IDs, not display names. Each time the native list changes, the
+proxy logs it in `main.log` as `[Proxy] Native picker models: id (Display
+name), ...`. Hiding removes an ID only from the picker groups. Its catalog
+entry and Orchestrator/Executor role flags stay, so an existing conversation
+or role that uses the model keeps working. Custom models are never hidden. Reopen
+the picker, or restart Antigravity if it cached the list, to see the change.
+
+### Map native subagent tiers to custom models
+
+`subagentTierMap` sends a built-in parent's native subagent tiers to saved custom
+models. Keys are `inherit` (also used when `Model` is omitted), `flash_lite`,
+`flash` and `pro`; values are exact saved model names:
+
+```json
+{
+  "subagentTierMap": {
+    "inherit": "models/local-medium",
+    "flash": "models/local-small",
+    "pro": "models/local-large"
+  }
+}
+```
+
+The map applies only while the parent runs on a built-in model. A custom parent
+keeps today's behavior: `inherit` follows the parent and explicit tiers stay
+native. Tiers without an entry stay native. A mapped child is routed like an
+explicit custom selection, including the output-limit cap for children of built-in
+parents, and the parent's history keeps the tier it asked for. A missing or
+disabled target is an error, as for an explicit selection. A value can also be
+an `@` alias from `modelAliases`.
+
+### Route subagent types to a model
+
+`subagentTypeMap` picks the model for a kind of subagent, by the `TypeName` that
+`invoke_subagent` passes, such as `browser`. Antigravity tells the parent to start
+browser subagents on `flash`, so with a custom parent those children run on Gemini
+and use your Google quota. The map sends them elsewhere:
+
+```json
+{
+  "subagentTypeMap": {
+    "browser": "inherit"
+  }
+}
+```
+
+A value is `inherit` or the exact saved name or `@` alias of a custom model:
+
+- `inherit` sends the child to the custom parent's model. Under a built-in parent
+  it changes nothing, since the child already follows the native parent.
+- A saved name or alias sends the child to that model under any parent. It wins
+  over `subagentTierMap`.
+
+The map applies only when the parent leaves `Model` empty or picks a native tier
+(`inherit`, `flash_lite`, `flash` or `pro`). A parent that names a custom model or
+alias keeps that choice. Types are matched without regard to case, and types
+without an entry behave as before. The parent's history keeps the tier it asked
+for, and a missing or disabled target is an error, as for an explicit selection.
+
+### Model aliases
+
+`modelAliases` gives saved custom models short names that start with `@`, so rules
+in `GEMINI.md` don't break when a model is renamed or replaced:
+
+```json
+{
+  "modelAliases": {
+    "@review": "models/local-large",
+    "@cheap": "models/local-small"
+  }
+}
+```
+
+Aliases work in `invoke_subagent` `Model`, in `subagentTierMap` values and in the
+`delegate_to_model` tool. An alias starts with `@` followed by letters, digits,
+`.`, `_` or `-`, and its target is an exact saved model name (not another alias).
+An unknown alias, or one whose target is missing or disabled, is an error; nothing
+falls back to another model. The parent's history keeps the alias it used.
+
+To see where each alias points, check `main.log`: the proxy logs
+`[Proxy] Model aliases: @review -> models/local-large, ...` when the list changes.
+`list_custom_models` also returns the aliases whose target is enabled, with their
+targets.
+
+### Native overflow model
+
+`nativeOverflowModel` names a saved custom model (or an `@` alias) that takes a
+native generation request when Google refuses it for quota:
+
+```json
+{ "nativeOverflowModel": "models/local-large" }
+```
+
+The switch happens only when all of these hold:
+
+- Google answered with HTTP 429 or a `RESOURCE_EXHAUSTED` status. A 403 always
+  reaches Antigravity, because it usually means a permission, project or
+  eligibility problem that switching would hide.
+- The [Native Google request fallback](#google-cloud-code-account-pools) account pool, if one is
+  set up for that model, has tried its accounts and given up.
+- Nothing has reached Antigravity yet, so the reply comes entirely from one model.
+
+The proxy then sends the same request to the overflow model and logs
+`[Proxy] Native overflow: <native model> hit a Google quota error; sending this
+request to <model>.` The Diagnostics entry for that request shows
+**Overflow from &lt;native model&gt;**. The response text is not marked, so nothing
+extra ends up in the conversation history. If the overflow model is missing or
+disabled, Google's quota error reaches Antigravity as before.
 
 ## Credentials and data
 
