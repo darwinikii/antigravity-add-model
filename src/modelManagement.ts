@@ -529,28 +529,41 @@ export function createModelManager(
       });
       const { originalName: _orig, copyFrom: _copy, ...cleanModel } = modelToSave;
       store.import([cleanModel, ...siblingUpdates]);
-    } else if (modelToSave.effortGroup?.default === true) {
+    } else if (modelToSave.effortGroup) {
       const groupId = modelToSave.effortGroup.id;
-      const defaultSiblings = store
+      const renamedBase =
+        previous &&
+        modelToSave.displayName &&
+        modelToSave.displayName !== previous.displayName &&
+        baseEffortDisplayName(modelToSave) !== modelToSave.effortGroup.displayName
+          ? baseEffortDisplayName(modelToSave)
+          : undefined;
+      if (renamedBase) {
+        modelToSave = { ...modelToSave, effortGroup: { ...modelToSave.effortGroup, displayName: renamedBase } };
+      }
+      const clearingOtherDefaults = modelToSave.effortGroup.default === true;
+      const groupSiblings = store
         .list()
         .filter(
           (item) =>
             item.name !== modelToSave.name &&
             item.name !== model.originalName &&
             item.effortGroup?.id === groupId &&
-            item.effortGroup.default === true,
+            ((clearingOtherDefaults && item.effortGroup.default === true) || Boolean(renamedBase)),
         );
-      if (defaultSiblings.length) {
+      if (groupSiblings.length) {
         if (model.originalName && model.originalName !== model.name) {
           const { effortGroup: _drop, ...plainRename } = modelToSave;
           store.save(plainRename);
         }
-        const clearedSiblings = defaultSiblings.map((sibling) => {
-          const { default: _prevDefault, ...restGroup } = sibling.effortGroup!;
-          return { ...sibling, effortGroup: restGroup };
+        const updatedSiblings = groupSiblings.map((sibling) => {
+          const nextGroup: EffortGroup = { ...sibling.effortGroup! };
+          if (clearingOtherDefaults && nextGroup.default === true) delete nextGroup.default;
+          if (renamedBase) nextGroup.displayName = renamedBase;
+          return { ...sibling, effortGroup: nextGroup };
         });
         const { originalName: _orig, copyFrom: _copy, ...cleanModel } = modelToSave;
-        store.import([cleanModel, ...clearedSiblings]);
+        store.import([cleanModel, ...updatedSiblings]);
       } else {
         store.save(modelToSave);
       }
